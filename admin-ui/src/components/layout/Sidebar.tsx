@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useTranslations } from 'next-intl';
 import {
+  Boxes,
   Gauge,
   LayoutDashboard,
   Users,
@@ -26,7 +27,7 @@ interface NavItemDef {
   allowedRoles: UserRole[];
 }
 
-/** D1 slim nav — Overview / Users / Limits only. */
+/** D1 nav — Overview / Users / Models / Limits. */
 const NAV_ITEMS: NavItemDef[] = [
   {
     key: 'dashboard',
@@ -38,6 +39,12 @@ const NAV_ITEMS: NavItemDef[] = [
     key: 'users',
     href: '/users',
     icon: <Users size={18} />,
+    allowedRoles: [UserRoleConst.ADMIN],
+  },
+  {
+    key: 'models',
+    href: '/models',
+    icon: <Boxes size={18} />,
     allowedRoles: [UserRoleConst.ADMIN],
   },
   {

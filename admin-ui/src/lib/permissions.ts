@@ -4,11 +4,12 @@ import type { PagePermissionMap } from '@/types/api';
 import { UserRole } from '@/types/enums';
 
 /**
- * D1 page permissions — Overview / Users / Limits only.
- * Team governance, VK keys, chat, monitoring, apps, models CRUD are out of scope.
+ * D1 page permissions — Overview / Users / Models / Limits.
+ * Team governance, VK keys, chat, monitoring, apps are out of scope.
  */
 export const PAGE_PERMISSIONS: PagePermissionMap = {
   '/': [UserRole.ADMIN, UserRole.TEAM_LEADER],
   '/users': [UserRole.ADMIN],
+  '/models': [UserRole.ADMIN],
   '/rate-limits': [UserRole.ADMIN],
 };

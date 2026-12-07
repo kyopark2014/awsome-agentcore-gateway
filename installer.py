@@ -47,6 +47,30 @@ OIDC_ALLOWED_CLIENTS = [
     for c in os.environ.get("OIDC_ALLOWED_CLIENTS", "").split(",")
     if c.strip()
 ]
+# Admin UI console SSO (browser Authorization Code). Separate from Gateway JWT.
+OIDC_CLIENT_ID = os.environ.get("OIDC_CLIENT_ID", "").strip()
+OIDC_AUTHORIZE_URL = os.environ.get("OIDC_AUTHORIZE_URL", "").strip()
+OIDC_TOKEN_URL = os.environ.get("OIDC_TOKEN_URL", "").strip()
+OIDC_LOGOUT_URL = os.environ.get("OIDC_LOGOUT_URL", "").strip()
+OIDC_SCOPES = os.environ.get("OIDC_SCOPES", "openid profile email").strip()
+OIDC_GROUPS_CLAIM = os.environ.get("OIDC_GROUPS_CLAIM", "cognito:groups").strip()
+# Cognito Hosted UI identity_provider. Default COGNITO so Entra federation
+# on a shared pool does not hijack Admin UI login. Set "" to show IdP chooser.
+OIDC_IDENTITY_PROVIDER = os.environ.get("OIDC_IDENTITY_PROVIDER", "COGNITO").strip()
+ADMIN_GROUPS = os.environ.get("ADMIN_GROUPS", "").strip()
+ADMIN_EMAILS = os.environ.get("ADMIN_EMAILS", "").strip()
+# Public HTTPS URL for the console (required for Cognito non-localhost callbacks).
+ADMIN_UI_PUBLIC_URL = os.environ.get(
+    "ADMIN_UI_PUBLIC_URL", "https://agentcore-admin.my-agentic-ai.click"
+).strip().rstrip("/")
+ACM_CERTIFICATE_ARN = os.environ.get("ACM_CERTIFICATE_ARN", "").strip()
+# Cognito app-client callback sync (optional; used when CLIENT_ID is a Cognito app)
+COGNITO_USER_POOL_ID = os.environ.get("COGNITO_USER_POOL_ID", "").strip()
+COGNITO_REGION = os.environ.get("COGNITO_REGION", "").strip() or (
+    "ap-northeast-2"
+    if "ap-northeast-2" in (OIDC_AUTHORIZE_URL or OIDC_DISCOVERY_URL)
+    else region
+)
 
 WORKING_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(WORKING_DIR, "application", "config.json")
@@ -104,9 +128,18 @@ def save_config(config: dict[str, Any]) -> None:
 
 
 def _tags() -> list[dict[str, str]]:
+    """EC2 / ELBv2 / ECR / DynamoDB style tags (Key/Value)."""
     return [
         {"Key": "Project", "Value": project_name},
         {"Key": "ManagedBy", "Value": f"{project_name}/installer.py"},
+    ]
+
+
+def _ecs_tags() -> list[dict[str, str]]:
+    """ECS CreateCluster / CreateService / RegisterTaskDefinition use key/value."""
+    return [
+        {"key": "Project", "value": project_name},
+        {"key": "ManagedBy", "value": f"{project_name}/installer.py"},
     ]
 
 
@@ -191,6 +224,15 @@ def create_gateway_execution_role() -> str:
                         "bedrock:List*",
                     ],
                     "Resource": "*",
+                },
+                {
+                    "Sid": "InvokeInterceptors",
+                    "Effect": "Allow",
+                    "Action": "lambda:InvokeFunction",
+                    "Resource": [
+                        f"arn:aws:lambda:{region}:{account_id}:function:{project_name}-budget-check",
+                        f"arn:aws:lambda:{region}:{account_id}:function:{project_name}-usage-record",
+                    ],
                 },
                 {
                     "Sid": "Logs",
@@ -371,6 +413,7 @@ def create_ddb_tables() -> dict[str, str]:
     spend = f"{project_name}-user-spend"
     context = f"{project_name}-request-context"
     usage = f"{project_name}-usage"
+    models = f"{project_name}-models"
 
     spend_arn = ensure_table(
         spend,
@@ -397,12 +440,71 @@ def create_ddb_tables() -> dict[str, str]:
             {"AttributeName": "sk", "AttributeType": "S"},
         ],
     )
+    models_arn = ensure_table(
+        models,
+        key_schema=[{"AttributeName": "alias", "KeyType": "HASH"}],
+        attribute_definitions=[{"AttributeName": "alias", "AttributeType": "S"}],
+    )
     return {
         "spend_table": spend,
         "context_table": context,
         "usage_table": usage,
-        "table_arns": [spend_arn, context_arn, usage_arn],
+        "models_table": models,
+        "table_arns": [spend_arn, context_arn, usage_arn, models_arn],
     }
+
+
+def seed_default_models(models_table: str) -> None:
+    """Upsert federated-style aliases into Models table (skip existing)."""
+    seed_path = os.path.join(INTERCEPTORS_DIR, "default_models.json")
+    if not os.path.isfile(seed_path):
+        logger.warning("default_models.json missing — skip seed")
+        return
+    with open(seed_path, encoding="utf-8") as fh:
+        models = json.load(fh)
+    now = int(time.time())
+    written = 0
+    for m in models:
+        alias = str(m.get("alias") or "").strip()
+        if not alias:
+            continue
+        try:
+            existing = ddb_client.get_item(
+                TableName=models_table, Key={"alias": {"S": alias}}
+            )
+            if existing.get("Item"):
+                continue
+            ddb_client.put_item(
+                TableName=models_table,
+                Item={
+                    "alias": {"S": alias},
+                    "provider": {"S": str(m.get("provider") or "BEDROCK")},
+                    "provider_model_id": {"S": str(m["provider_model_id"])},
+                    "display_name": {"S": str(m.get("display_name") or alias)},
+                    "description": {"S": str(m.get("description") or "")},
+                    "status": {"S": "ACTIVE"},
+                    "input_price_per_1k": {
+                        "N": str(float(m.get("input_price_per_1k") or 0))
+                    },
+                    "output_price_per_1k": {
+                        "N": str(float(m.get("output_price_per_1k") or 0))
+                    },
+                    "cache_creation_5m_price_per_1k": {
+                        "N": str(float(m.get("cache_creation_5m_price_per_1k") or 0))
+                    },
+                    "cache_creation_1h_price_per_1k": {
+                        "N": str(float(m.get("cache_creation_1h_price_per_1k") or 0))
+                    },
+                    "cache_read_price_per_1k": {
+                        "N": str(float(m.get("cache_read_price_per_1k") or 0))
+                    },
+                    "updated_at": {"N": str(now)},
+                },
+            )
+            written += 1
+        except ClientError as exc:
+            logger.warning("seed model %s failed: %s", alias, exc)
+    logger.info("✓ Seeded %d model aliases into %s", written, models_table)
 
 
 # ---------------------------------------------------------------------------
@@ -481,6 +583,7 @@ def deploy_interceptors(tables: dict[str, str], role_arn: str) -> dict[str, str]
         "ROLLOVER_TIMEZONE": os.environ.get("ROLLOVER_TIMEZONE", "Asia/Seoul"),
         "PRICE_TABLE": os.environ.get("PRICE_TABLE_JSON", "{}"),
         "USAGE_TABLE": tables["usage_table"],
+        "MODELS_TABLE": tables["models_table"],
     }
     req_arn = deploy_interceptor_lambda(
         function_name=f"{project_name}-budget-check",
@@ -509,16 +612,124 @@ def deploy_interceptors(tables: dict[str, str], role_arn: str) -> dict[str, str]
 # ---------------------------------------------------------------------------
 
 
+def _delete_gateway_cascade(gateway_id: str) -> None:
+    """Delete targets then gateway. Authorizer/protocolType are immutable."""
+    try:
+        targets = agentcore_control.list_gateway_targets(
+            gatewayIdentifier=gateway_id, maxResults=50
+        )
+    except ClientError as exc:
+        logger.warning("list_gateway_targets failed: %s", exc)
+        targets = {}
+    for item in targets.get("items") or targets.get("targets") or []:
+        tid = item.get("targetId")
+        if not tid:
+            continue
+        try:
+            agentcore_control.delete_gateway_target(
+                gatewayIdentifier=gateway_id, targetId=tid
+            )
+            logger.info("✓ Deleted gateway target %s", tid)
+        except ClientError as exc:
+            logger.warning("delete_gateway_target %s failed: %s", tid, exc)
+    # Targets delete asynchronously — wait until list is empty.
+    for _ in range(40):
+        try:
+            page = agentcore_control.list_gateway_targets(
+                gatewayIdentifier=gateway_id, maxResults=50
+            )
+            remaining = page.get("items") or page.get("targets") or []
+        except ClientError as exc:
+            if exc.response["Error"].get("Code") in (
+                "ResourceNotFoundException",
+                "NotFoundException",
+            ):
+                remaining = []
+            else:
+                remaining = ["?"]
+        if not remaining:
+            break
+        time.sleep(3)
+    try:
+        agentcore_control.delete_gateway(gatewayIdentifier=gateway_id)
+        logger.info("✓ Deleted gateway %s", gateway_id)
+    except ClientError as exc:
+        logger.warning("delete_gateway failed: %s", exc)
+    # Wait until gone (name can be reused).
+    for _ in range(40):
+        try:
+            agentcore_control.get_gateway(gatewayIdentifier=gateway_id)
+            time.sleep(3)
+        except ClientError as exc:
+            if exc.response["Error"].get("Code") in (
+                "ResourceNotFoundException",
+                "NotFoundException",
+            ):
+                return
+            time.sleep(3)
+    logger.warning("Gateway %s may still be deleting", gateway_id)
+
+
 def create_or_get_gateway(role_arn: str) -> dict[str, str]:
+    """Create AgentCore Gateway for HTTP /inference (not MCP-only).
+
+    Important:
+      - Do NOT set protocolType=MCP. MCP-only gateways reject HTTP
+        /inference/{v1/messages,v1/responses,...}.
+      - Authorizer type cannot be changed after create — set CUSTOM_JWT up front.
+      - boto3 key is customJWTAuthorizer (JWT capitalized).
+    """
     logger.info("[6/8] AgentCore Gateway + Inference Target")
     cfg = load_config()
-    if cfg.get("gateway_id") and cfg.get("gateway_url"):
-        logger.info("✓ Reusing gateway from config: %s", cfg["gateway_id"])
-        return {
-            "gateway_id": cfg["gateway_id"],
-            "gateway_url": cfg["gateway_url"],
-            "gateway_arn": cfg.get("gateway_arn", ""),
-        }
+    force = os.environ.get("FORCE_GATEWAY_RECREATE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+    existing_id = (cfg.get("gateway_id") or "").strip()
+    if existing_id and not force:
+        try:
+            detail = agentcore_control.get_gateway(gatewayIdentifier=existing_id)
+            gw = detail.get("gateway") or detail
+            proto = gw.get("protocolType")
+            auth = gw.get("authorizerType")
+            # MCP-only or missing JWT cannot serve Anthropic/OpenAI HTTP clients.
+            if proto == "MCP" or auth != "CUSTOM_JWT":
+                logger.warning(
+                    "Gateway %s is protocolType=%s authorizerType=%s — "
+                    "recreating for HTTP inference + CUSTOM_JWT "
+                    "(set FORCE_GATEWAY_RECREATE=1 to force anytime)",
+                    existing_id,
+                    proto,
+                    auth,
+                )
+                force = True
+            else:
+                gateway_url = (
+                    gw.get("gatewayUrl")
+                    or cfg.get("gateway_url")
+                    or f"https://{existing_id}.gateway.bedrock-agentcore.{region}.amazonaws.com"
+                )
+                # Normalize: drop trailing /mcp from older installs.
+                gateway_url = gateway_url.rstrip("/").removesuffix("/mcp")
+                logger.info("✓ Reusing gateway from config: %s", existing_id)
+                return {
+                    "gateway_id": existing_id,
+                    "gateway_url": gateway_url,
+                    "gateway_arn": gw.get("gatewayArn") or cfg.get("gateway_arn", ""),
+                }
+        except ClientError as exc:
+            logger.warning("get_gateway %s failed (%s) — will create", existing_id, exc)
+
+    if force and existing_id:
+        _delete_gateway_cascade(existing_id)
+        # Also delete any same-name leftover found by list.
+        found = _find_gateway_by_name(GATEWAY_NAME)
+        if found:
+            fid = found.get("gatewayId")
+            if fid and fid != existing_id:
+                _delete_gateway_cascade(fid)
 
     if not OIDC_DISCOVERY_URL or not OIDC_ALLOWED_CLIENTS:
         logger.warning(
@@ -531,16 +742,17 @@ def create_or_get_gateway(role_arn: str) -> dict[str, str]:
     else:
         authorizer_type = "CUSTOM_JWT"
         authorizer_configuration = {
-            "customJwtAuthorizer": {
+            "customJWTAuthorizer": {
                 "discoveryUrl": OIDC_DISCOVERY_URL,
                 "allowedClients": OIDC_ALLOWED_CLIENTS,
             }
         }
 
+    # Omit protocolType so the gateway accepts HTTP inference targets.
+    # (protocolType=MCP → "Http operation is not supported for gateway protocol type MCP")
     kwargs: dict[str, Any] = {
         "name": GATEWAY_NAME,
         "roleArn": role_arn,
-        "protocolType": "MCP",
         "authorizerType": authorizer_type,
         "description": f"LLM inference gateway for {project_name}",
     }
@@ -551,12 +763,19 @@ def create_or_get_gateway(role_arn: str) -> dict[str, str]:
         resp = agentcore_control.create_gateway(**kwargs)
     except ClientError as exc:
         code = exc.response["Error"].get("Code", "")
-        # Already exists — list and reuse
+        # Already exists — list and reuse (or recreate if wrong shape)
         if code in ("ConflictException", "ValidationException"):
             logger.warning("create_gateway conflict: %s — listing gateways", exc)
-            resp = _find_gateway_by_name(GATEWAY_NAME)
-            if not resp:
+            found = _find_gateway_by_name(GATEWAY_NAME)
+            if not found:
                 raise
+            fid = found.get("gatewayId") or ""
+            if found.get("protocolType") == "MCP" or found.get("authorizerType") != authorizer_type:
+                logger.warning("Found incompatible gateway %s — recreating", fid)
+                _delete_gateway_cascade(fid)
+                resp = agentcore_control.create_gateway(**kwargs)
+            else:
+                resp = found
         else:
             raise
 
@@ -567,7 +786,19 @@ def create_or_get_gateway(role_arn: str) -> dict[str, str]:
         or resp.get("gateway", {}).get("gatewayUrl")
         or f"https://{gateway_id}.gateway.bedrock-agentcore.{region}.amazonaws.com"
     )
+    gateway_url = gateway_url.rstrip("/").removesuffix("/mcp")
     logger.info("✓ Gateway id=%s url=%s", gateway_id, gateway_url)
+
+    # Wait READY before creating targets (CreateGatewayTarget rejects CREATING).
+    for _ in range(40):
+        try:
+            detail = agentcore_control.get_gateway(gatewayIdentifier=gateway_id)
+            status = (detail.get("gateway") or detail).get("status")
+        except ClientError:
+            status = None
+        if status == "READY":
+            break
+        time.sleep(3)
 
     # Inference target (bedrock-runtime connector)
     try:
@@ -678,10 +909,14 @@ def attach_interceptors(
         body: dict[str, Any] = {
             "name": gw["name"],
             "roleArn": gw["roleArn"],
-            "protocolType": gw["protocolType"],
             "authorizerType": gw["authorizerType"],
-            "authorizerConfiguration": gw.get("authorizerConfiguration"),
         }
+        # Inference gateways omit protocolType (HTTP + MCP capable).
+        # MCP-only gateways include protocolType=MCP — preserve if present.
+        if gw.get("protocolType"):
+            body["protocolType"] = gw["protocolType"]
+        if gw.get("authorizerConfiguration"):
+            body["authorizerConfiguration"] = gw["authorizerConfiguration"]
         if gw.get("protocolConfiguration"):
             body["protocolConfiguration"] = gw["protocolConfiguration"]
         if gw.get("exceptionLevel"):
@@ -847,6 +1082,57 @@ def ensure_ecs_security_groups(vpc_id: str) -> dict[str, str]:
     return {"alb_sg_id": alb_sg, "ecs_sg_id": ecs_sg}
 
 
+def sync_cognito_admin_ui_callbacks(
+    *,
+    user_pool_id: str,
+    client_id: str,
+    callback_url: str,
+    logout_url: str,
+) -> None:
+    """Add ALB callback/logout URLs to an existing Cognito app client (idempotent)."""
+    cognito = boto3.client("cognito-idp", region_name=COGNITO_REGION)
+    detail = cognito.describe_user_pool_client(
+        UserPoolId=user_pool_id, ClientId=client_id
+    )["UserPoolClient"]
+
+    callbacks = list(detail.get("CallbackURLs") or [])
+    logouts = list(detail.get("LogoutURLs") or [])
+    changed = False
+    if callback_url not in callbacks:
+        callbacks.append(callback_url)
+        changed = True
+    if logout_url not in logouts:
+        logouts.append(logout_url)
+        changed = True
+    if callback_url.startswith("http://") and "localhost" not in callback_url:
+        raise RuntimeError(
+            "Cognito rejects non-localhost http:// callbacks. "
+            "Put HTTPS in front of the ALB (ACM listener or custom domain) before syncing."
+        )
+
+    if not changed:
+        logger.info("✓ Cognito callbacks already include ALB URLs")
+        return
+
+    # update_user_pool_client requires re-sending the mutable OAuth fields we care about.
+    kwargs: dict[str, Any] = {
+        "UserPoolId": user_pool_id,
+        "ClientId": client_id,
+        "CallbackURLs": callbacks,
+        "LogoutURLs": logouts,
+        "AllowedOAuthFlowsUserPoolClient": True,
+        "AllowedOAuthFlows": detail.get("AllowedOAuthFlows") or ["code"],
+        "AllowedOAuthScopes": detail.get("AllowedOAuthScopes")
+        or ["openid", "email", "profile"],
+        "SupportedIdentityProviders": detail.get("SupportedIdentityProviders")
+        or ["COGNITO"],
+    }
+    if detail.get("ClientName"):
+        kwargs["ClientName"] = detail["ClientName"]
+    cognito.update_user_pool_client(**kwargs)
+    logger.info("✓ Updated Cognito callbacks: +%s", callback_url)
+
+
 def deploy_ecs_admin_ui(
     *,
     image_uri: str,
@@ -860,12 +1146,11 @@ def deploy_ecs_admin_ui(
 
     cluster_name = f"cluster-for-{project_name}"
     try:
-        ecs_client.create_cluster(clusterName=cluster_name, tags=_tags())
+        ecs_client.create_cluster(clusterName=cluster_name, tags=_ecs_tags())
         logger.info("✓ Created cluster: %s", cluster_name)
     except ClientError as exc:
-        if exc.response["Error"]["Code"] != "InvalidParameterException":
-            # ClusterAlreadyExists maps variously
-            logger.info("Cluster may already exist: %s (%s)", cluster_name, exc)
+        # ClusterAlreadyExists / InvalidParameter when re-running installer.
+        logger.info("Cluster create skipped/reused: %s (%s)", cluster_name, exc)
 
     log_group = f"/ecs/{project_name}-admin-ui"
     try:
@@ -914,7 +1199,10 @@ def deploy_ecs_admin_ui(
     listeners = elbv2_client.describe_listeners(
         LoadBalancerArn=alb["LoadBalancerArn"]
     ).get("Listeners", [])
-    if not listeners:
+    http_listener = next((l for l in listeners if l.get("Port") == 80), None)
+    https_listener = next((l for l in listeners if l.get("Port") == 443), None)
+
+    if not http_listener:
         elbv2_client.create_listener(
             LoadBalancerArn=alb["LoadBalancerArn"],
             Protocol="HTTP",
@@ -924,16 +1212,148 @@ def deploy_ecs_admin_ui(
             ],
         )
         logger.info("✓ Created HTTP:80 listener")
+        listeners = elbv2_client.describe_listeners(
+            LoadBalancerArn=alb["LoadBalancerArn"]
+        ).get("Listeners", [])
+        http_listener = next((l for l in listeners if l.get("Port") == 80), None)
+
+    # HTTPS listener (Cognito requires https:// callbacks except localhost).
+    cert_arn = ACM_CERTIFICATE_ARN or (load_config().get("acm_certificate_arn") or "")
+    if cert_arn and not https_listener:
+        try:
+            # Ensure SG allows 443
+            for sg_id in alb.get("SecurityGroups") or []:
+                try:
+                    ec2_client.authorize_security_group_ingress(
+                        GroupId=sg_id,
+                        IpPermissions=[
+                            {
+                                "IpProtocol": "tcp",
+                                "FromPort": 443,
+                                "ToPort": 443,
+                                "IpRanges": [{"CidrIp": "0.0.0.0/0"}],
+                            }
+                        ],
+                    )
+                except ClientError as exc:
+                    if exc.response["Error"]["Code"] != "InvalidPermission.Duplicate":
+                        raise
+            elbv2_client.create_listener(
+                LoadBalancerArn=alb["LoadBalancerArn"],
+                Protocol="HTTPS",
+                Port=443,
+                Certificates=[{"CertificateArn": cert_arn}],
+                SslPolicy="ELBSecurityPolicy-TLS13-1-2-2021-06",
+                DefaultActions=[
+                    {"Type": "forward", "TargetGroupArn": tg["TargetGroupArn"]}
+                ],
+            )
+            logger.info("✓ Created HTTPS:443 listener")
+            https_listener = True
+        except ClientError as exc:
+            logger.warning("HTTPS listener create failed: %s", exc)
+
+    if https_listener and http_listener and ADMIN_UI_PUBLIC_URL.startswith("https://"):
+        try:
+            elbv2_client.modify_listener(
+                ListenerArn=http_listener["ListenerArn"],
+                DefaultActions=[
+                    {
+                        "Type": "redirect",
+                        "RedirectConfig": {
+                            "Protocol": "HTTPS",
+                            "Port": "443",
+                            "StatusCode": "HTTP_301",
+                        },
+                    }
+                ],
+            )
+            logger.info("✓ HTTP:80 → HTTPS:443 redirect")
+        except ClientError as exc:
+            logger.warning("HTTP redirect modify failed: %s", exc)
 
     app_config = {
         "spend_table": tables["spend_table"],
         "context_table": tables["context_table"],
         "usage_table": tables["usage_table"],
+        "models_table": tables["models_table"],
         "gateway_url": gateway.get("gateway_url", ""),
-        "inference_base_url": f"{gateway.get('gateway_url', '').rstrip('/')}/inference",
+        "inference_base_url": (
+            os.environ.get("PUBLIC_INFERENCE_BASE_URL")
+            or load_config().get("public_inference_base_url")
+            or f"{gateway.get('gateway_url', '').rstrip('/')}/inference"
+        ),
         "region": region,
         "project_name": project_name,
     }
+
+    # Prefer the public HTTPS hostname for Cognito SSO; fall back to ALB HTTP DNS.
+    admin_url = ADMIN_UI_PUBLIC_URL or f"http://{alb['DNSName']}"
+    if not admin_url.startswith("http"):
+        admin_url = f"https://{admin_url}"
+    callback_url = f"{admin_url}/api/auth/callback"
+    logout_redirect = f"{admin_url}/"
+
+    # Ensure Cognito Hosted UI accepts this ALB callback (if Cognito pool is known).
+    if COGNITO_USER_POOL_ID and OIDC_CLIENT_ID:
+        try:
+            sync_cognito_admin_ui_callbacks(
+                user_pool_id=COGNITO_USER_POOL_ID,
+                client_id=OIDC_CLIENT_ID,
+                callback_url=callback_url,
+                logout_url=logout_redirect,
+            )
+        except Exception as exc:
+            logger.warning("Cognito callback sync skipped/failed: %s", exc)
+
+    if not (OIDC_CLIENT_ID and OIDC_AUTHORIZE_URL and OIDC_TOKEN_URL):
+        logger.warning(
+            "OIDC_CLIENT_ID / OIDC_AUTHORIZE_URL / OIDC_TOKEN_URL not fully set — "
+            "admin-ui SSO will show 'SSO is not configured' until redeployed with them."
+        )
+
+    # Cognito rejects non-localhost http:// callbacks. Until ALB has HTTPS
+    # (ACM + :443), enable DEV_LOGIN so the dashboard is usable over HTTP.
+    allow_dev_login = os.environ.get("DEV_LOGIN_ENABLED", "").strip().lower()
+    if not allow_dev_login:
+        allow_dev_login = "true" if callback_url.startswith("http://") else "false"
+    app_env = os.environ.get("APP_ENV", "development" if allow_dev_login == "true" else "production")
+
+    env_vars = [
+        {"name": "APP_CONFIG_JSON", "value": json.dumps(app_config)},
+        {"name": "AWS_REGION", "value": region},
+        {"name": "SPEND_TABLE", "value": tables["spend_table"]},
+        {"name": "USAGE_TABLE", "value": tables["usage_table"]},
+        {"name": "MODELS_TABLE", "value": tables["models_table"]},
+        {"name": "PORT", "value": "3000"},
+        {"name": "HOSTNAME", "value": "0.0.0.0"},
+        # D1: no Aurora admin-api — identity resolved from JWT locally.
+        {"name": "ADMIN_API_URL", "value": os.environ.get("ADMIN_API_URL", "disabled")},
+        {"name": "D1_ALLOW_SSO_ADMIN", "value": os.environ.get("D1_ALLOW_SSO_ADMIN", "true")},
+        {"name": "OIDC_GROUPS_CLAIM", "value": OIDC_GROUPS_CLAIM},
+        {"name": "OIDC_SCOPES", "value": OIDC_SCOPES},
+        {"name": "OIDC_REDIRECT_URI", "value": callback_url},
+        {"name": "OIDC_LOGOUT_REDIRECT_URI", "value": logout_redirect},
+        {"name": "APP_ENV", "value": app_env},
+        {"name": "DEV_LOGIN_ENABLED", "value": allow_dev_login},
+    ]
+    if allow_dev_login == "true":
+        logger.warning(
+            "DEV_LOGIN_ENABLED=true (HTTP ALB). Cognito SSO needs an https:// callback — "
+            "add ACM/:443 or a custom HTTPS domain, then set DEV_LOGIN_ENABLED=false."
+        )
+    optional_env = {
+        "OIDC_CLIENT_ID": OIDC_CLIENT_ID,
+        "OIDC_AUTHORIZE_URL": OIDC_AUTHORIZE_URL,
+        "OIDC_TOKEN_URL": OIDC_TOKEN_URL,
+        "OIDC_LOGOUT_URL": OIDC_LOGOUT_URL,
+        "OIDC_IDENTITY_PROVIDER": OIDC_IDENTITY_PROVIDER,
+        "ADMIN_GROUPS": ADMIN_GROUPS,
+        "ADMIN_EMAILS": ADMIN_EMAILS,
+    }
+    for k, v in optional_env.items():
+        if v:
+            env_vars.append({"name": k, "value": v})
 
     task_family = f"task-for-{project_name}"
     container_name = "admin-ui"
@@ -955,14 +1375,7 @@ def deploy_ecs_admin_ui(
                 "image": image_uri,
                 "essential": True,
                 "portMappings": [{"containerPort": 3000, "protocol": "tcp"}],
-                "environment": [
-                    {"name": "APP_CONFIG_JSON", "value": json.dumps(app_config)},
-                    {"name": "AWS_REGION", "value": region},
-                    {"name": "SPEND_TABLE", "value": tables["spend_table"]},
-                    {"name": "USAGE_TABLE", "value": tables["usage_table"]},
-                    {"name": "PORT", "value": "3000"},
-                    {"name": "HOSTNAME", "value": "0.0.0.0"},
-                ],
+                "environment": env_vars,
                 "logConfiguration": {
                     "logDriver": "awslogs",
                     "options": {
@@ -983,7 +1396,7 @@ def deploy_ecs_admin_ui(
                 },
             }
         ],
-        tags=_tags(),
+        tags=_ecs_tags(),
     )
     task_def_arn = td["taskDefinition"]["taskDefinitionArn"]
     logger.info("✓ Registered task definition: %s", task_def_arn)
@@ -1033,20 +1446,21 @@ def deploy_ecs_admin_ui(
                     }
                 ],
                 healthCheckGracePeriodSeconds=90,
-                tags=_tags(),
+                tags=_ecs_tags(),
             )
             logger.info("✓ Created ECS service: %s", service_name)
         except ClientError as exc:
             logger.error("create_service failed: %s", exc)
             raise
 
-    admin_url = f"http://{alb['DNSName']}"
     return {
         "ecs_cluster": cluster_name,
         "ecs_service": service_name,
         "task_definition": task_def_arn,
         "admin_url": admin_url,
         "alb_dns": alb["DNSName"],
+        "alb_http_url": f"http://{alb['DNSName']}",
+        "acm_certificate_arn": cert_arn or ACM_CERTIFICATE_ARN,
         "log_group": log_group,
     }
 
@@ -1064,6 +1478,7 @@ def main() -> int:
 
     gateway_role = create_gateway_execution_role()
     tables = create_ddb_tables()
+    seed_default_models(tables["models_table"])
     interceptor_role = create_interceptor_role(tables["table_arns"])
     ecs_roles = create_ecs_roles(tables["table_arns"])
     lambdas = deploy_interceptors(tables, interceptor_role)
@@ -1076,23 +1491,19 @@ def main() -> int:
 
     ecr_uri = create_ecr_repository()
     if skip_docker:
-        image_uri = f"{ecr_uri}:latest"
-        logger.warning("SKIP_DOCKER=1 — using %s without rebuild", image_uri)
-        ecs_info = {
-            "ecs_cluster": "",
-            "ecs_service": "",
-            "admin_url": "",
-            "alb_dns": "",
-            "note": "Docker skipped; run again without SKIP_DOCKER to deploy ECS",
-        }
+        # Prefer the image URI recorded by a previous full install; fall back to :latest.
+        prev = load_config().get("admin_image_uri") or f"{ecr_uri}:latest"
+        image_uri = str(prev)
+        logger.warning("SKIP_DOCKER=1 — reuse image %s and still update ECS", image_uri)
     else:
         image_uri = build_and_push_admin_ui(ecr_uri)
-        ecs_info = deploy_ecs_admin_ui(
-            image_uri=image_uri,
-            ecs_roles=ecs_roles,
-            tables=tables,
-            gateway=gateway,
-        )
+
+    ecs_info = deploy_ecs_admin_ui(
+        image_uri=image_uri,
+        ecs_roles=ecs_roles,
+        tables=tables,
+        gateway=gateway,
+    )
 
     inference_base = f"{gateway['gateway_url'].rstrip('/')}/inference"
     config = {
@@ -1105,12 +1516,18 @@ def main() -> int:
         "spend_table": tables["spend_table"],
         "context_table": tables["context_table"],
         "usage_table": tables["usage_table"],
+        "models_table": tables["models_table"],
         "request_interceptor_arn": lambdas["request_interceptor_arn"],
         "response_interceptor_arn": lambdas["response_interceptor_arn"],
         "ecr_repository": ecr_uri,
         "admin_image_uri": image_uri,
         **ecs_info,
         "oidc_discovery_url": OIDC_DISCOVERY_URL,
+        "oidc_client_id": OIDC_CLIENT_ID,
+        "oidc_authorize_url": OIDC_AUTHORIZE_URL,
+        "oidc_token_url": OIDC_TOKEN_URL,
+        "cognito_user_pool_id": COGNITO_USER_POOL_ID,
+        "admin_ui_public_url": ADMIN_UI_PUBLIC_URL,
         "user_claim": USER_CLAIM,
         "daily_budget_usd": DAILY_BUDGET_USD,
         "monthly_budget_usd": MONTHLY_BUDGET_USD,

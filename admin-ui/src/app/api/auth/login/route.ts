@@ -56,6 +56,7 @@ const OIDC_OPTIONAL_VARS = [
   'OIDC_REDIRECT_URI',
   'OIDC_SCOPES',
   'OIDC_COOKIE_TOKEN',
+  'OIDC_IDENTITY_PROVIDER',
 ] as const;
 
 const DEFAULT_SCOPES = 'openid email profile';
@@ -207,6 +208,13 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   authorizeUrl.searchParams.set('state', state);
   authorizeUrl.searchParams.set('code_challenge', challenge);
   authorizeUrl.searchParams.set('code_challenge_method', 'S256');
+  // Cognito Hosted UI 가 EntraID+COGNITO 둘 다 허용하면 IdP 선택/Entra 로 빠질 수 있다.
+  // OIDC_IDENTITY_PROVIDER=COGNITO 이면 네이티브 Cognito 로그인만 연다.
+  // 빈 값이면 Cognito 가 기본 선택 UI 를 보여준다.
+  const identityProvider = env('OIDC_IDENTITY_PROVIDER');
+  if (identityProvider) {
+    authorizeUrl.searchParams.set('identity_provider', identityProvider);
+  }
   // 로그아웃 직후 1회: IdP 세션이 남아 있어도 로그인 화면을 다시 보이게 한다.
   const forceLogin = request.cookies.get('oidc_force_login')?.value === '1';
   if (forceLogin) authorizeUrl.searchParams.set('prompt', 'login');

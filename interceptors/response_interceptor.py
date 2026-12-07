@@ -10,8 +10,10 @@ ddb = boto3.client("dynamodb")
 TABLE = os.environ["SPEND_TABLE"]
 CONTEXT_TABLE = os.environ["CONTEXT_TABLE"]
 USAGE_TABLE = os.environ.get("USAGE_TABLE", "")
+MODELS_TABLE = os.environ.get("MODELS_TABLE", "").strip()
 PRICES = json.loads(os.environ.get("PRICE_TABLE") or "{}")
 COMPONENT = "usage-record"
+_MODELS_PRICE_CACHE = {"expires": 0.0, "prices": {}}
 # Asia/Seoul by default for period bucketing (dashboard KST months).
 try:
     from zoneinfo import ZoneInfo
@@ -40,10 +42,10 @@ def _request_id(context):
 
 def _fetch_context(req_id):
     # RESPONSE interceptor cannot see request headers for HTTP/inference
-    # targets, so the REQUEST interceptor stashes (user, team, api_path)
+    # targets, so the REQUEST interceptor stashes (user, team, api_path, model)
     # keyed by REQUEST_ID. Read it back here.
     if not req_id:
-        return "unknown", "default", ""
+        return "unknown", "default", "", "", ""
     try:
         r = ddb.get_item(TableName=CONTEXT_TABLE, Key={"request_id": {"S": req_id}})
         item = r.get("Item") or {}
@@ -51,10 +53,61 @@ def _fetch_context(req_id):
             item.get("user", {}).get("S", "unknown"),
             item.get("team", {}).get("S", "default"),
             item.get("api_path", {}).get("S", ""),
+            item.get("model_alias", {}).get("S", ""),
+            item.get("provider_model", {}).get("S", ""),
         )
     except Exception as e:
         log("ctx_fetch_failed", level="warn", request_id=req_id, error=str(e))
-        return "unknown", "default", ""
+        return "unknown", "default", "", "", ""
+
+
+def _load_model_prices():
+    """alias → price dict from MODELS_TABLE (60s cache), merged over PRICE_TABLE."""
+    now = time.time()
+    if _MODELS_PRICE_CACHE["expires"] > now and _MODELS_PRICE_CACHE["prices"]:
+        return _MODELS_PRICE_CACHE["prices"]
+    prices = dict(PRICES)
+    if MODELS_TABLE:
+        try:
+            start = None
+            while True:
+                kwargs = {"TableName": MODELS_TABLE}
+                if start:
+                    kwargs["ExclusiveStartKey"] = start
+                page = ddb.scan(**kwargs)
+                for item in page.get("Items") or []:
+                    alias = (item.get("alias") or {}).get("S")
+                    if not alias:
+                        continue
+                    if (item.get("status") or {}).get("S", "ACTIVE") != "ACTIVE":
+                        continue
+                    pmid = (item.get("provider_model_id") or {}).get("S") or ""
+                    entry = {
+                        "in": float((item.get("input_price_per_1k") or {}).get("N") or 0),
+                        "out": float((item.get("output_price_per_1k") or {}).get("N") or 0),
+                        "input": float((item.get("input_price_per_1k") or {}).get("N") or 0),
+                        "output": float((item.get("output_price_per_1k") or {}).get("N") or 0),
+                        "cache_read": float((item.get("cache_read_price_per_1k") or {}).get("N") or 0),
+                        "cache_write_5m": float(
+                            (item.get("cache_creation_5m_price_per_1k") or {}).get("N") or 0
+                        ),
+                        "cache_write_1h": float(
+                            (item.get("cache_creation_1h_price_per_1k") or {}).get("N") or 0
+                        ),
+                    }
+                    prices[alias] = entry
+                    if pmid:
+                        prices[pmid] = entry
+                        if "/" in pmid:
+                            prices[pmid.split("/", 1)[1]] = entry
+                start = page.get("LastEvaluatedKey")
+                if not start:
+                    break
+        except Exception as e:
+            log("models_price_scan_failed", level="warn", error=str(e))
+    _MODELS_PRICE_CACHE["prices"] = prices
+    _MODELS_PRICE_CACHE["expires"] = now + 60
+    return prices
 
 def _extract_usage(body):
     """Return (uncached_in, out, cache_read, cache_write_5m, cache_write_1h).
@@ -116,19 +169,22 @@ def _normalize_model(m):
             m = f"anthropic.{m}"
     return m
 
-def _cost(model, in_tok, out_tok, cache_read, cache_write_5m, cache_write_1h):
+def _cost(model, in_tok, out_tok, cache_read, cache_write_5m, cache_write_1h, prices=None):
     """Sum: uncached_in * in + out * out + cache_read * cache_read
           + cache_write_5m * cache_write_5m + cache_write_1h * cache_write_1h.
-    Missing cache_* rates default to 0 so legacy PriceTable entries still work."""
-    p = PRICES.get(model)
+    Accepts both PRICE_TABLE keys (in/out) and Models-table keys (input/output)."""
+    table = prices if prices is not None else PRICES
+    p = table.get(model) or {}
     if not p:
         return 0.0
+    rate_in = p.get("in", p.get("input", 0.0))
+    rate_out = p.get("out", p.get("output", 0.0))
     return (
-        (in_tok           / 1000.0) * p.get("in",             0.0) +
-        (out_tok          / 1000.0) * p.get("out",            0.0) +
-        (cache_read       / 1000.0) * p.get("cache_read",     0.0) +
-        (cache_write_5m   / 1000.0) * p.get("cache_write_5m", 0.0) +
-        (cache_write_1h   / 1000.0) * p.get("cache_write_1h", 0.0)
+        (in_tok           / 1000.0) * float(rate_in or 0.0) +
+        (out_tok          / 1000.0) * float(rate_out or 0.0) +
+        (cache_read       / 1000.0) * float(p.get("cache_read", 0.0) or 0.0) +
+        (cache_write_5m   / 1000.0) * float(p.get("cache_write_5m", 0.0) or 0.0) +
+        (cache_write_1h   / 1000.0) * float(p.get("cache_write_1h", 0.0) or 0.0)
     )
 
 def _emf(user, team, model, api_path, in_tok, out_tok, cache_read, cache_write_5m, cache_write_1h, cost):
@@ -300,16 +356,31 @@ def lambda_handler(event, context):
     req_id = _request_id(context)
 
     if status >= 400:
-        log("upstream_error", level="warn", request_id=req_id, status_code=status)
+        err_head = ""
+        try:
+            raw = resp.get("body") or ""
+            if isinstance(raw, str) and raw:
+                err_head = base64.b64decode(raw).decode("utf-8", errors="replace")[:300]
+        except Exception:
+            err_head = ""
+        log(
+            "upstream_error",
+            level="warn",
+            request_id=req_id,
+            status_code=status,
+            body_head=err_head or None,
+        )
         return PASS
 
     try:
-        user, team, api_path = _fetch_context(req_id)
+        user, team, api_path, model_alias, provider_model = _fetch_context(req_id)
         content_type = (resp.get("contentType") or resp.get("headers", {}).get("content-type") or "") if isinstance(resp.get("headers"), dict) else (resp.get("contentType") or "")
         is_streaming = "event-stream" in (content_type or "")
         resp_body = _decode_body(resp.get("body"), content_type)
 
-        model = _normalize_model(resp_body.get("model"))
+        prices = _load_model_prices()
+        # Prefer operator alias for ledger dimensions / pricing.
+        model = model_alias or _normalize_model(resp_body.get("model") or provider_model)
         in_tok, out_tok, cache_read, cache_write_5m, cache_write_1h = _extract_usage(resp_body)
         total_in = in_tok + cache_read + cache_write_5m + cache_write_1h
 
@@ -319,8 +390,11 @@ def lambda_handler(event, context):
                 latency_ms=round((time.perf_counter() - t0) * 1000, 2))
             return PASS
 
-        cost = _cost(model, in_tok, out_tok, cache_read, cache_write_5m, cache_write_1h)
-        priced = model in PRICES
+        cost = _cost(
+            model, in_tok, out_tok, cache_read, cache_write_5m, cache_write_1h,
+            prices=prices,
+        )
+        priced = model in prices
 
         # Bump spend FIRST (durable ledger), then emit EMF. If DDB
         # fails, emit a bump_failed log with the full snapshot so ops

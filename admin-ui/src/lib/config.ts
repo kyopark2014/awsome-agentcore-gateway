@@ -9,6 +9,7 @@ export interface AppConfig {
   spend_table: string;
   usage_table: string;
   context_table?: string;
+  models_table?: string;
   gateway_url?: string;
   inference_base_url?: string;
   project_name?: string;
@@ -30,6 +31,7 @@ export function getAppConfig(): AppConfig {
         spend_table: parsed.spend_table || process.env.SPEND_TABLE || '',
         usage_table: parsed.usage_table || process.env.USAGE_TABLE || '',
         context_table: parsed.context_table,
+        models_table: parsed.models_table || process.env.MODELS_TABLE || '',
         gateway_url: parsed.gateway_url,
         inference_base_url: parsed.inference_base_url,
         project_name: parsed.project_name,
@@ -47,6 +49,7 @@ export function getAppConfig(): AppConfig {
     region: process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || 'us-west-2',
     spend_table: process.env.SPEND_TABLE || '',
     usage_table: process.env.USAGE_TABLE || '',
+    models_table: process.env.MODELS_TABLE || '',
     daily_budget_usd: Number(process.env.DAILY_BUDGET_USD || 50),
     monthly_budget_usd: Number(process.env.MONTHLY_BUDGET_USD || 1000),
   };

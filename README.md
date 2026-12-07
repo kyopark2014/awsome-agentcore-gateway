@@ -76,12 +76,15 @@ awsome-with-agentcore-gateway/
 ├── prestudy.md               ← 방안 A/B/C · Dashboard 옵션 검토
 ├── installer.py              ← boto3 인프라 설치 (Gateway·DDB·Lambda·ECS)
 ├── uninstaller.py            ← 리소스 정리
+├── add_user.py               ← Cognito 사용자 생성 + JWT 발급
+├── add_model.py              ← DynamoDB Models alias 등록/조회/활성
 ├── requirements.txt
 ├── application/
 │   └── config.json           ← installer가 기록 (gateway URL, 테이블, ECS URL …)
 ├── interceptors/             ← AgentCore Gateway REQUEST/RESPONSE Lambda 소스
 │   ├── request_interceptor.py
 │   ├── response_interceptor.py
+│   ├── default_models.json   ← Models 테이블 시드
 │   ├── rollover.py
 │   └── gateway_wiring.py
 ├── auth-helper/              ← OIDC 토큰 helper (샘플 기반)
@@ -177,8 +180,90 @@ REQUEST interceptor는 ≤60s 캐시 후 반영(샘플과 동일).
 ```
 
 - Inference: Gateway가 JWKS로 검증 (`discoveryUrl`, `allowedClients`).
-- Admin UI: 동일 IdP(관리자 그룹/화이트리스트). ECS 앱의 OIDC 콜백 URL을 installer가 Cognito/IdP 설정과 `config.json`에 맞춤.
+- Admin UI (브라우저 SSO): Cognito **Hosted UI** Authorization Code.  
+  상세 값은 [Dashboard 설정](#dashboard-설정) 참고.
 - **VK 발급 불필요.**
+
+---
+
+## Dashboard 설정
+
+현재 배포된 D1 Admin Dashboard(ECS + Cognito SSO) 설정입니다.
+
+### URL
+
+| 용도 | 값 |
+|------|-----|
+| Dashboard | https://agentcore-admin.my-agentic-ai.click |
+| 로그인 | https://agentcore-admin.my-agentic-ai.click/api/auth/login |
+| Health | https://agentcore-admin.my-agentic-ai.click/api/health |
+| ALB (원본) | `alb-agentcore-llm-gateway-1444933889.us-west-2.elb.amazonaws.com` |
+
+HTTP(`:80`)는 HTTPS(`:443`)로 301 리다이렉트됩니다.
+
+### HTTPS / DNS
+
+| 항목 | 값 |
+|------|-----|
+| Admin 도메인 | `agentcore-admin.my-agentic-ai.click` |
+| Inference 도메인 | `agentcore-llm.my-agentic-ai.click` |
+| ACM Admin (us-west-2) | `arn:aws:acm:us-west-2:262976740991:certificate/45178eff-a454-4f04-ae79-c5447ade2635` |
+| ACM Inference (us-east-1 / CloudFront) | `arn:aws:acm:us-east-1:262976740991:certificate/805dbfa5-96c6-4fc9-8e55-93a01bda9646` |
+| DNS | stock 계정 Route53 `my-agentic-ai.click` (`Z04327013V8HP1JSXPGNM`) |
+| Admin | A/AAAA alias → ALB |
+| Inference | A/AAAA alias → CloudFront `EV8SGO813KTH2` (`duqtu1vh6mgh4.cloudfront.net`) |
+| ALB listener | HTTPS:443 (forward) · HTTP:80 → HTTPS redirect |
+
+### Cognito SSO
+
+| 항목 | 값 |
+|------|-----|
+| User Pool | `ap-northeast-2_hFimiyp7i` (`llm-gateway-prod-userpool`) |
+| App Client | `26snimoh54ve90aca19l0s51qd` (AgentCore 전용, Entra 없음) |
+| Hosted UI domain | `llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com` |
+| Authorize | `…/oauth2/authorize` |
+| Token | `…/oauth2/token` |
+| Logout | `…/logout` |
+| Callback | `https://agentcore-admin.my-agentic-ai.click/api/auth/callback` |
+| Logout redirect | `https://agentcore-admin.my-agentic-ai.click/` |
+
+Cognito는 localhost를 제외한 `http://` 콜백을 거부합니다. 반드시 HTTPS 공개 URL을 사용합니다.
+
+### ECS / 데이터
+
+| 항목 | 값 |
+|------|-----|
+| Cluster | `cluster-for-agentcore-llm-gateway` |
+| Service | `service-for-agentcore-llm-gateway` |
+| Region | `us-west-2` |
+| SpendTable | `agentcore-llm-gateway-user-spend` |
+| UsageTable | `agentcore-llm-gateway-usage` |
+| ContextTable | `agentcore-llm-gateway-request-context` |
+
+D1에는 Aurora admin-api가 없습니다. `ADMIN_API_URL=disabled` 이고, 역할은 JWT 로컬 판정  
+(`D1_ALLOW_SSO_ADMIN=true` 기본, 또는 `ADMIN_GROUPS` / `ADMIN_EMAILS`).
+
+### installer 재배포 env
+
+```bash
+export AWS_REGION=us-west-2
+export OIDC_CLIENT_ID="26snimoh54ve90aca19l0s51qd"
+export OIDC_IDENTITY_PROVIDER="COGNITO"
+export OIDC_AUTHORIZE_URL="https://llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com/oauth2/authorize"
+export OIDC_TOKEN_URL="https://llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com/oauth2/token"
+export OIDC_LOGOUT_URL="https://llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com/logout"
+export COGNITO_USER_POOL_ID="ap-northeast-2_hFimiyp7i"
+export COGNITO_REGION="ap-northeast-2"
+export ADMIN_UI_PUBLIC_URL="https://agentcore-admin.my-agentic-ai.click"
+export ACM_CERTIFICATE_ARN="arn:aws:acm:us-west-2:262976740991:certificate/45178eff-a454-4f04-ae79-c5447ade2635"
+export ADMIN_API_URL=disabled
+export DEV_LOGIN_ENABLED=false
+
+# 이미지 재사용 시
+SKIP_DOCKER=1 python3 installer.py
+```
+
+결과는 `application/config.json`의 `admin_url` / `oidc_*` / `acm_certificate_arn` 에 기록됩니다.
 
 ---
 
@@ -217,7 +302,8 @@ python3 installer.py
   "usage_table": "agentcore-llm-gateway-usage",
   "ecs_cluster": "...",
   "ecs_service": "...",
-  "admin_url": "https://alb-or-dns/...",
+  "admin_url": "https://agentcore-admin.my-agentic-ai.click",
+  "acm_certificate_arn": "arn:aws:acm:us-west-2:262976740991:certificate/…",
   "ecr_repository": "..."
 }
 ```
@@ -230,35 +316,123 @@ python3 uninstaller.py
 
 ---
 
-## 7. 클라이언트 연결
+## 접속 방법
 
-Gateway URL과 JWT helper만 맞추면 됩니다.
+AgentCore LLM 은 **Cognito JWT Bearer** 로 접속합니다.  
+`https://llm.my-agentic-ai.click` + `VIRTUAL_KEY`(vk-…) 는 `awsome-gw-federated-with-entra-id` 전용이며 **여기와 호환되지 않습니다**.
 
-**Anthropic / Claude Code**
+### 엔드포인트
+
+| 용도 | 값 |
+|------|-----|
+| Inference base (권장) | `https://agentcore-llm.my-agentic-ai.click` |
+| 모델 목록 | `GET …/v1/models` |
+| Anthropic Messages | `POST …/v1/messages` |
+| Admin Dashboard | https://agentcore-admin.my-agentic-ai.click |
+| Admin 로그인 | https://agentcore-admin.my-agentic-ai.click/api/auth/login |
+| 모델 관리 | https://agentcore-admin.my-agentic-ai.click/models |
+| Gateway 원본 (직접) | `https://llm-inference-xwebd0seek.gateway.bedrock-agentcore.us-west-2.amazonaws.com/inference` |
+
+커스텀 도메인은 CloudFront → Gateway `/inference` 프록시입니다.  
+앱/Claude에는 **짧은 URL** (`agentcore-llm.my-agentic-ai.click`) 을 쓰세요.
+
+`/v1/models` 는 Dashboard **모델 관리**에 등록된 ACTIVE alias만 반환합니다  
+(`claude-sonnet-5`, `kimi-k2` 등 — federated와 동일한 짧은 이름).  
+요청의 `model` alias는 Interceptor가 Bedrock `provider_model_id`로 재작성합니다.
+
+### 1) Cognito 사용자 생성 + JWT 발급
 
 ```bash
-export ANTHROPIC_BASE_URL="<inference_base_url>"   # …/inference  (v1 없이)
-export ANTHROPIC_AUTH_TOKEN="$(python3 auth-helper/oidc-token.py)"
+python3 add_user.py user@example.com
+# 또는 비밀번호 지정
+python3 add_user.py user@example.com --password 'YourPass_1234!'
 ```
 
-`auth-helper/oidc-token.py` 는 아래 OIDC 환경변수가 필요합니다(캐시가 있으면 브라우저 수동 작업이 생략됩니다).
+- 기본 그룹: `Claude_AWS_Users` (없으면 생성)
+- 출력: `password`, `access_token`
+- Admin UI 권한까지 필요하면 `--admin` (`ClaudeAdmin`)
+
+### 1-b) 모델 alias 등록 (`add_model.py`)
+
+D1 SoT는 DynamoDB `models_table`(`agentcore-llm-gateway-models`)입니다.  
+installer가 `interceptors/default_models.json`을 시드하고, 추가 모델은 CLI로 등록합니다.
 
 ```bash
-export AGENTCORE_OIDC_DISCOVERY_URL="<https://.../.well-known/openid-configuration>"
-export AGENTCORE_OIDC_CLIENT_ID="<public_client_id>"
-# export AGENTCORE_OIDC_SCOPES="openid profile email"   # optional
+python3 add_model.py --list
+
+python3 add_model.py claude-sonnet-4-6 \
+  --preset bedrock \
+  --provider-model-id global.anthropic.claude-sonnet-4-6 \
+  --input-price 0.003 --output-price 0.015
+
+python3 add_model.py claude-sonnet-4-6 --deactivate
+python3 add_model.py claude-sonnet-4-6 --activate
 ```
 
-**OpenAI / Codex**
+REQUEST interceptor는 ACTIVE alias → `provider_model_id`로 재작성하며, 가격 캐시는 ≤60s입니다.
+
+### 2) 앱 / LLM Gateway 설정 UI
+
+| 항목 | 값 |
+|------|-----|
+| URL | `https://agentcore-llm.my-agentic-ai.click` |
+| KEY | Cognito `access_token` (JWT) — **vk-… 아님** |
+
+확인:
+
+```bash
+curl -sS -H "Authorization: Bearer <access_token>" \
+  "https://agentcore-llm.my-agentic-ai.click/v1/models" | head
+```
+
+### 3) Claude Code
+
+**중요:** 셸에서 `export ANTHROPIC_BASE_URL=...` 만 하면 **안 됩니다.**  
+Claude Code 는 `~/.claude/settings.json` 의 `env` / `apiKeyHelper` 가 우선합니다.  
+지금 글로벌 설정이 `https://llm.my-agentic-ai.click` + `gateway-cli` 이라서 AgentCore 로 안 갑니다.
+
+이 프로젝트에는 `.claude/settings.local.json` 을 두었습니다(AgentCore 전용).  
+세션을 **재시작**한 뒤 이 폴더에서 Claude Code 를 실행하세요.
+
+또는 글로벌 `~/.claude/settings.json` 을 아래처럼 바꿉니다.
+
+```json
+{
+  "apiKeyHelper": "/Users/ksdyb/Documents/src/awsome-with-agentcore-gateway/auth-helper/oidc-token.py",
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://agentcore-llm.my-agentic-ai.click",
+    "AGENTCORE_OIDC_DISCOVERY_URL": "https://cognito-idp.ap-northeast-2.amazonaws.com/ap-northeast-2_hFimiyp7i/.well-known/openid-configuration",
+    "AGENTCORE_OIDC_CLIENT_ID": "2dc9a3msun5e4o7ci7052k1osq"
+  }
+}
+```
+
+셸에서도 맞춰 두려면:
+
+```bash
+unset ANTHROPIC_AUTH_TOKEN VIRTUAL_KEY
+export AGENTCORE_OIDC_DISCOVERY_URL="https://cognito-idp.ap-northeast-2.amazonaws.com/ap-northeast-2_hFimiyp7i/.well-known/openid-configuration"
+export AGENTCORE_OIDC_CLIENT_ID="2dc9a3msun5e4o7ci7052k1osq"
+export ANTHROPIC_BASE_URL="https://agentcore-llm.my-agentic-ai.click"
+```
+
+`apiKeyHelper` 는 **oidc-token.py** 여야 합니다. `gateway-cli` 를 쓰면 VK 가 AgentCore 로 가서 401 납니다.  
+`ANTHROPIC_AUTH_TOKEN` 과 `apiKeyHelper` 를 동시에 쓰지 마세요.
+
+### 4) Admin UI (브라우저)
+
+1. https://agentcore-admin.my-agentic-ai.click/api/auth/login  
+2. Cognito **이메일/비밀번호** 로그인 (Entra 버튼 없음 — AgentCore 전용 app client)  
+3. `add_user.py` 로 만든 계정 사용
+
+### 5) OpenAI / Codex
 
 ```toml
 # ~/.codex/config.toml 예시
 [model_providers.agentcore]
-base_url = "<inference_base_url>/v1"   # 또는 responses 경로에 맞게
+base_url = "https://agentcore-llm.my-agentic-ai.click/v1"
 wire_api = "responses"
 ```
-
-`application/config.json`의 `inference_base_url`을 사용하세요.
 
 ### 7.1 E2E 스모크 테스트 (JWT → inference → DDB)
 

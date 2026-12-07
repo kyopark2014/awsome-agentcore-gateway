@@ -13,8 +13,9 @@
  */
 
 import { UserRole } from '@/types/enums';
+import { parseJWT } from '@/lib/auth';
 
-const ADMIN_API_URL = process.env.ADMIN_API_URL || 'http://admin-api:8080';
+const ADMIN_API_URL = (process.env.ADMIN_API_URL || '').trim();
 
 /** 로그인 한 번을 붙잡아 둘 수 있는 상한. */
 const TIMEOUT_MS = 5000;
@@ -25,6 +26,58 @@ export type IdentityResult =
   | { kind: 'ok'; role: UserRole; email: string; userId: string; teamId: string | null }
   | { kind: 'denied'; status: 401 | 403; code: string }
   | { kind: 'unavailable'; reason: string };
+
+function adminApiDisabled(): boolean {
+  // D1 dashboard has no Aurora admin-api. Empty / disabled / none → local JWT role.
+  return !ADMIN_API_URL || ['disabled', 'none', 'off', 'false'].includes(ADMIN_API_URL.toLowerCase());
+}
+
+function envList(name: string): string[] {
+  return (process.env[name] || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Resolve console role from the IdP token when admin-api is not deployed. */
+function localIdentityFromToken(token: string): IdentityResult {
+  try {
+    const session = parseJWT(token);
+    const emails = envList('ADMIN_EMAILS').map((e) => e.toLowerCase());
+    let role = session.role;
+    if (!role && session.email && emails.includes(session.email.toLowerCase())) {
+      role = UserRole.ADMIN;
+    }
+    // Bootstrap for early D1 installs: any successful SSO becomes ADMIN unless
+    // operators explicitly set ADMIN_GROUPS / ADMIN_EMAILS (then fail closed).
+    if (!role) {
+      const hasAllowlist = envList('ADMIN_GROUPS').length > 0 || emails.length > 0;
+      const allowAll = (process.env.D1_ALLOW_SSO_ADMIN || 'true').toLowerCase() === 'true';
+      if (!hasAllowlist && allowAll) {
+        role = UserRole.ADMIN;
+      }
+    }
+    if (!role) {
+      return {
+        kind: 'denied',
+        status: 403,
+        code: 'No admin role in token (set ADMIN_GROUPS / ADMIN_EMAILS)',
+      };
+    }
+    return {
+      kind: 'ok',
+      role,
+      email: session.email,
+      userId: session.user_id,
+      teamId: session.team_id,
+    };
+  } catch (e) {
+    return {
+      kind: 'unavailable',
+      reason: `local JWT parse failed: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+}
 
 /** admin-api 봉투(`{"error": {"message": ...}}`)의 message, 없으면 FastAPI 원형 `{"detail": "..."}`. */
 async function errorCode(res: Response): Promise<string> {
@@ -39,6 +92,10 @@ async function errorCode(res: Response): Promise<string> {
 }
 
 export async function fetchIdentity(token: string): Promise<IdentityResult> {
+  if (adminApiDisabled()) {
+    return localIdentityFromToken(token);
+  }
+
   let res: Response;
   try {
     res = await fetch(`${ADMIN_API_URL}/admin/me`, {
