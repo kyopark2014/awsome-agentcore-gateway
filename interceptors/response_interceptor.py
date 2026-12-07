@@ -218,8 +218,9 @@ def _emf(user, team, model, api_path, in_tok, out_tok, cache_read, cache_write_5
 
 
 def _write_usage_event(user, api_path, model, in_tok, out_tok, cache_read,
-                       cache_write_5m, cache_write_1h, cost, req_id):
-    """Append one usage fact for D1 dashboard (user × api_path × model)."""
+                       cache_write_5m, cache_write_1h, cost, req_id,
+                       status_code=200, latency_ms=0.0, detail=""):
+    """Append one usage fact for D1 dashboard / monitoring (user × api_path × model)."""
     if not USAGE_TABLE or user == "unknown":
         return False
     now = datetime.now(_TZ)
@@ -228,28 +229,32 @@ def _write_usage_event(user, api_path, model, in_tok, out_tok, cache_read,
     day = now.strftime("%Y-%m-%d")
     sk = f"TS#{iso}#{req_id or 'noreqid'}"
     total_tokens = in_tok + out_tok + cache_read + cache_write_5m + cache_write_1h
+    ok = 1 if int(status_code or 0) < 400 else 0
+    item = {
+        "pk": {"S": f"USER#{user}"},
+        "sk": {"S": sk},
+        "user_id": {"S": user},
+        "period": {"S": period},
+        "date": {"S": day},
+        "api_path": {"S": api_path or "unknown"},
+        "model": {"S": model or "unknown"},
+        "input_tokens": {"N": str(in_tok)},
+        "output_tokens": {"N": str(out_tok)},
+        "cache_read_tokens": {"N": str(cache_read)},
+        "cache_write_5m_tokens": {"N": str(cache_write_5m)},
+        "cache_write_1h_tokens": {"N": str(cache_write_1h)},
+        "total_tokens": {"N": str(total_tokens)},
+        "cost_usd": {"N": f"{cost:.8f}"},
+        "request_id": {"S": req_id or ""},
+        "created_at": {"N": str(int(time.time()))},
+        "status_code": {"N": str(int(status_code or 0))},
+        "ok": {"N": str(ok)},
+        "latency_ms": {"N": f"{float(latency_ms):.2f}"},
+    }
+    if detail:
+        item["detail"] = {"S": str(detail)[:500]}
     try:
-        ddb.put_item(
-            TableName=USAGE_TABLE,
-            Item={
-                "pk": {"S": f"USER#{user}"},
-                "sk": {"S": sk},
-                "user_id": {"S": user},
-                "period": {"S": period},
-                "date": {"S": day},
-                "api_path": {"S": api_path or "unknown"},
-                "model": {"S": model or "unknown"},
-                "input_tokens": {"N": str(in_tok)},
-                "output_tokens": {"N": str(out_tok)},
-                "cache_read_tokens": {"N": str(cache_read)},
-                "cache_write_5m_tokens": {"N": str(cache_write_5m)},
-                "cache_write_1h_tokens": {"N": str(cache_write_1h)},
-                "total_tokens": {"N": str(total_tokens)},
-                "cost_usd": {"N": f"{cost:.8f}"},
-                "request_id": {"S": req_id or ""},
-                "created_at": {"N": str(int(time.time()))},
-            },
-        )
+        ddb.put_item(TableName=USAGE_TABLE, Item=item)
         return True
     except Exception as e:
         log("usage_put_failed", level="error", user=user, request_id=req_id, error=str(e))
@@ -355,6 +360,8 @@ def lambda_handler(event, context):
     status = resp.get("statusCode", 200)
     req_id = _request_id(context)
 
+    latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+
     if status >= 400:
         err_head = ""
         try:
@@ -363,12 +370,26 @@ def lambda_handler(event, context):
                 err_head = base64.b64decode(raw).decode("utf-8", errors="replace")[:300]
         except Exception:
             err_head = ""
+        user, team, api_path, model_alias, provider_model = "unknown", "default", "", "", ""
+        try:
+            user, team, api_path, model_alias, provider_model = _fetch_context(req_id)
+        except Exception:
+            pass
+        model = model_alias or _normalize_model(provider_model) or "unknown"
+        _write_usage_event(
+            user, api_path, model, 0, 0, 0, 0, 0, 0.0, req_id,
+            status_code=status, latency_ms=latency_ms, detail=err_head or f"HTTP {status}",
+        )
         log(
             "upstream_error",
             level="warn",
             request_id=req_id,
+            user=user,
+            api_path=api_path,
+            model=model,
             status_code=status,
             body_head=err_head or None,
+            latency_ms=latency_ms,
         )
         return PASS
 
@@ -383,11 +404,17 @@ def lambda_handler(event, context):
         model = model_alias or _normalize_model(resp_body.get("model") or provider_model)
         in_tok, out_tok, cache_read, cache_write_5m, cache_write_1h = _extract_usage(resp_body)
         total_in = in_tok + cache_read + cache_write_5m + cache_write_1h
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
 
         if total_in == 0 and out_tok == 0:
+            # Still record a zero-token success for monitoring continuity.
+            _write_usage_event(
+                user, api_path, model or "unknown", 0, 0, 0, 0, 0, 0.0, req_id,
+                status_code=status, latency_ms=latency_ms, detail="no_usage",
+            )
             log("no_usage_found", level="info", request_id=req_id, user=user, team=team,
                 api_path=api_path, model=model, streaming=is_streaming, status_code=status,
-                latency_ms=round((time.perf_counter() - t0) * 1000, 2))
+                latency_ms=latency_ms)
             return PASS
 
         cost = _cost(
@@ -418,6 +445,7 @@ def lambda_handler(event, context):
         usage_written = _write_usage_event(
             user, api_path, model, in_tok, out_tok, cache_read,
             cache_write_5m, cache_write_1h, cost, req_id,
+            status_code=status, latency_ms=latency_ms,
         )
 
         _emf(user, team, model, api_path, in_tok, out_tok, cache_read,
@@ -432,7 +460,7 @@ def lambda_handler(event, context):
             cost_usd=round(cost, 6), priced=priced, spend_recorded=bumped,
             usage_recorded=usage_written,
             streaming=is_streaming, status_code=status,
-            latency_ms=round((time.perf_counter() - t0) * 1000, 2))
+            latency_ms=latency_ms)
     except Exception as e:
         log("record_failed", level="error", request_id=req_id, error=str(e),
             latency_ms=round((time.perf_counter() - t0) * 1000, 2))

@@ -11,7 +11,7 @@ async function SpendBody({ period }: { period: string }) {
     console.error('[UsersPage]', err);
     return [];
   });
-  return <UserSpendTable rows={rows} />;
+  return <UserSpendTable rows={rows} editableCaps={false} />;
 }
 
 export default async function UsersPage({
@@ -29,7 +29,7 @@ export default async function UsersPage({
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Users</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            사용자별 사용량 · 일/월 cap (DynamoDB SpendTable). Cognito email로 표시합니다.
+            사용자별 사용량·cap 현황입니다. Cap 변경은 Rate Limits 메뉴에서 합니다.
           </p>
         </div>
         <PeriodSelector periods={periods} current={period} />

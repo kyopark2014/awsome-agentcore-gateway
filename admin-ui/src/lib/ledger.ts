@@ -24,6 +24,8 @@ export interface UsageEvent {
 
 export interface SpendRow {
   user_id: string;
+  /** Seeded by add_user.py (or Cognito backfill); preferred Users display label. */
+  email: string | null;
   daily_spend_usd: number;
   monthly_spend_usd: number;
   daily_cap_usd: number | null;
@@ -47,8 +49,10 @@ export function parseSpendItem(item: DdbItem): SpendRow | null {
   const user_id = pk.slice('USER#'.length);
   const dailyDefault = getAppConfig().daily_budget_usd ?? 500;
   const monthlyDefault = getAppConfig().monthly_budget_usd ?? 5000;
+  const emailRaw = str(item.email).trim();
   return {
     user_id,
+    email: emailRaw || null,
     daily_spend_usd: num(item.daily_spend_usd),
     monthly_spend_usd: num(item.monthly_spend_usd),
     daily_cap_usd:

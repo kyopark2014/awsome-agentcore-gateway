@@ -34,12 +34,17 @@ export async function fetchUserSpendList(period?: string): Promise<UserSpendView
   ]);
 
   const spendMap = new Map(spend.map((s) => [s.user_id, s]));
-  const labels = await resolveUserLabels(userIds);
+  // Prefer SpendTable.email (seeded at account create); Cognito ListUsers as fallback.
+  const needCognito = Array.from(userIds).filter((id) => !spendMap.get(id)?.email);
+  const labels = needCognito.length
+    ? await resolveUserLabels(needCognito)
+    : new Map<string, string>();
 
   return Array.from(userIds)
     .map((id) => {
       const s = spendMap.get(id) || {
         user_id: id,
+        email: null,
         daily_spend_usd: 0,
         monthly_spend_usd: 0,
         daily_cap_usd: null,
@@ -52,7 +57,7 @@ export async function fetchUserSpendList(period?: string): Promise<UserSpendView
         period_cost_usd: u.cost || s.monthly_spend_usd,
         period_requests: u.requests,
         period_tokens: u.tokens,
-        display_name: labels.get(id) || id,
+        display_name: s.email || labels.get(id) || id,
       };
     })
     .sort((a, b) => b.period_cost_usd - a.period_cost_usd);

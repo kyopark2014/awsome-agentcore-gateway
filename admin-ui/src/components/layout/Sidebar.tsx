@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useTranslations } from 'next-intl';
 import {
+  Activity,
   Boxes,
   Gauge,
   LayoutDashboard,
@@ -27,7 +28,7 @@ interface NavItemDef {
   allowedRoles: UserRole[];
 }
 
-/** D1 nav — Overview / Users / Models / Limits. */
+/** D1 nav — Overview / Users / Models / Limits / Monitoring. */
 const NAV_ITEMS: NavItemDef[] = [
   {
     key: 'dashboard',
@@ -51,6 +52,12 @@ const NAV_ITEMS: NavItemDef[] = [
     key: 'rateLimits',
     href: '/rate-limits',
     icon: <Gauge size={18} />,
+    allowedRoles: [UserRoleConst.ADMIN],
+  },
+  {
+    key: 'monitoring',
+    href: '/monitoring',
+    icon: <Activity size={18} />,
     allowedRoles: [UserRoleConst.ADMIN],
   },
 ];

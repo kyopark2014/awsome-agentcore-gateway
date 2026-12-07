@@ -109,6 +109,15 @@ def load_config() -> dict[str, str]:
     admin_api = os.environ.get("ADMIN_API_URL") or get("admin_api_url")
     inference = get("inference_base_url", "anthropic_base_url", "gateway_url")
     discovery = get("oidc_discovery_url")
+    spend_table = (
+        os.environ.get("SPEND_TABLE")
+        or get("spend_table", default="agentcore-llm-gateway-user-spend")
+    )
+    ddb_region = (
+        os.environ.get("AWS_REGION")
+        or os.environ.get("AWS_DEFAULT_REGION")
+        or get("region", "aws_region", default="us-west-2")
+    )
 
     missing = [
         n
@@ -133,6 +142,8 @@ def load_config() -> dict[str, str]:
         "admin_api_url": admin_api.rstrip("/") if admin_api else "",
         "inference_base_url": inference.rstrip("/") if inference else "",
         "oidc_discovery_url": discovery,
+        "spend_table": spend_table,
+        "ddb_region": ddb_region,
     }
 
 
@@ -284,6 +295,80 @@ def get_user(pool: str, email: str, region: str) -> dict:
         ["admin-get-user", "--user-pool-id", pool, "--username", email],
         region,
     )
+
+
+def user_attr(user: dict, name: str) -> str:
+    for a in user.get("UserAttributes") or user.get("Attributes") or []:
+        if a.get("Name") == name and a.get("Value"):
+            return str(a["Value"])
+    return ""
+
+
+def sub_from_access_token(token: str) -> str:
+    try:
+        import base64
+
+        parts = token.split(".")
+        if len(parts) != 3:
+            return ""
+        pad = "=" * (-len(parts[1]) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(parts[1] + pad))
+        return str(payload.get("sub") or "")
+    except Exception:
+        return ""
+
+
+def upsert_spend_email(
+    *,
+    spend_table: str,
+    ddb_region: str,
+    sub: str,
+    email: str,
+    daily_cap: float = 500.0,
+    monthly_cap: float = 5000.0,
+) -> None:
+    """Map Cognito sub → email on SpendTable so Users page does not rely on ListUsers alone."""
+    if not spend_table or not sub or not email:
+        return
+    import time
+
+    pk = f"USER#{sub}"
+    # Preserve existing spend counters; set email and default caps if missing.
+    cmd = [
+        "aws",
+        "dynamodb",
+        "update-item",
+        "--region",
+        ddb_region,
+        "--table-name",
+        spend_table,
+        "--key",
+        json.dumps({"pk": {"S": pk}}),
+        "--update-expression",
+        "SET email = :e, updated_at = :ts, "
+        "daily_cap_usd = if_not_exists(daily_cap_usd, :d), "
+        "monthly_cap_usd = if_not_exists(monthly_cap_usd, :m), "
+        "daily_spend_usd = if_not_exists(daily_spend_usd, :z), "
+        "monthly_spend_usd = if_not_exists(monthly_spend_usd, :z)",
+        "--expression-attribute-values",
+        json.dumps(
+            {
+                ":e": {"S": email},
+                ":ts": {"N": str(int(time.time()))},
+                ":z": {"N": "0"},
+                ":d": {"N": str(daily_cap)},
+                ":m": {"N": str(monthly_cap)},
+            }
+        ),
+        "--output",
+        "json",
+    ]
+    try:
+        subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT)
+    except FileNotFoundError:
+        die("aws CLI 가 필요합니다")
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(e.output.strip() or str(e)) from e
 
 
 def get_user_status(pool: str, email: str, region: str) -> str:
@@ -512,16 +597,31 @@ def main() -> None:
             )
         ok("토큰 발급 완료")
 
-        # Optional: only if explicitly configured (awsome-gw-federated VK path).
-        if cfg.get("admin_api_url") and id_token:
-            log(f"POST {cfg['admin_api_url']}/v1/auth/exchange (optional VK)")
-            virtual_key = exchange_vk(cfg["admin_api_url"], id_token)
-            ok("Virtual Key 발급 완료 (federated LLM Gateway 전용)")
+    # Map Cognito sub → email into SpendTable (Users dashboard display).
+    sub = sub_from_access_token(access_token) if access_token else ""
+    if not sub:
+        try:
+            sub = user_attr(get_user(pool, email, region), "sub")
+        except RuntimeError as e:
+            log(f"sub 조회 실패(건너뜀): {e}")
+    if sub and cfg.get("spend_table"):
+        try:
+            upsert_spend_email(
+                spend_table=cfg["spend_table"],
+                ddb_region=cfg["ddb_region"],
+                sub=sub,
+                email=email,
+            )
+            ok(f"SpendTable 매핑: USER#{sub} → {email}")
+        except RuntimeError as e:
+            err(f"SpendTable email 매핑 실패: {e}")
 
-    key_for_file = access_token or virtual_key
+    key_for_file = access_token
 
     print()
     print(f"  email:         {email}")
+    if sub:
+        print(f"  sub:           {sub}")
     print(f"  group:         {team_group}")
     if args.admin:
         print(f"  admin:         {admin_group}")
@@ -529,17 +629,14 @@ def main() -> None:
         print(f"  password:      {password}")
     if access_token:
         print(f"  access_token:  {access_token}")
-    if virtual_key:
-        print(f"  virtual_key:   {virtual_key}  # federated llm.my-agentic-ai.click 전용")
     print()
     if cfg["inference_base_url"]:
-        print("  # AgentCore LLM (JWT — VIRTUAL_KEY 아님)")
+        print("  # AgentCore LLM (JWT Bearer)")
         print(f'  URL:  {cfg["inference_base_url"]}')
         print("  KEY:  <access_token 위 값 / auth-helper oidc-token.py>")
         print(f'  export ANTHROPIC_BASE_URL="{cfg["inference_base_url"]}"')
         if access_token:
             print(f"  export ANTHROPIC_AUTH_TOKEN='{access_token}'")
-        print("  # 앱 LLM Gateway 설정에도 동일 URL + JWT Bearer 사용")
         print(f"  # 예: GET {cfg['inference_base_url']}/v1/models")
         print()
     print("  # 재발급")

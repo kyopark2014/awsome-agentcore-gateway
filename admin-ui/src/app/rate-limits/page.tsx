@@ -52,7 +52,7 @@ async function LimitsBody({ period }: { period: string }) {
         추가하며, 지금은 interceptor 기반 예산 차단과 월간 사용량 원장이 우선입니다.
       </div>
 
-      <UserSpendTable rows={rows} />
+      <UserSpendTable rows={rows} editableCaps />
     </div>
   );
 }
@@ -72,7 +72,7 @@ export default async function RateLimitsPage({
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Limits</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            AgentCore Gateway REQUEST interceptor가 참조하는 사용자 cap 구성입니다.
+            사용자별 일/월 cap을 편집합니다. Users 메뉴는 현황 조회 전용입니다.
           </p>
         </div>
         <PeriodSelector periods={periods} current={period} />

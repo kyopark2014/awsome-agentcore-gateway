@@ -72,7 +72,7 @@ claude-code / codex / cowork 같은 client 태그는 사용하지 않습니다.
 ## 2. 저장소 구조
 
 ```text
-awsome-with-agentcore-gateway/
+awsome-agentcore-gateway/
 ├── README.md                 ← 구현 설명 (본 문서, 민감값 마스킹)
 ├── cheat-sheet.md             ← 로컬 전용 실서버 치트시트 (.gitignore)
 ├── prestudy.md               ← 방안 A/B/C · Dashboard 옵션 검토
@@ -106,9 +106,10 @@ awsome-with-agentcore-gateway/
 | 메뉴 | 경로 | 역할 |
 |------|------|------|
 | Overview | `/` | KPI, 비용 추이, model/provider share, top spenders |
-| Users | `/users` | 사용자별 사용량·cap (SpendTable) |
+| Users | `/users` | 사용자별 사용량·cap 현황 (SpendTable, 읽기 전용) |
 | Models | `/models` | alias · provider_model_id · 가격 |
-| Limits | `/rate-limits` | 사용자별 일/월 cap |
+| Limits | `/rate-limits` | 사용자별 일/월 cap 편집 |
+| Monitoring | `/monitoring` | 최근 1h 집계·Event Log (UsageTable, ~15s 폴링) |
 
 ### 3.2 데이터 경로 (D1)
 
@@ -271,7 +272,7 @@ SKIP_DOCKER=1 python3 installer.py
 `claude-managed-agent`와 같이 **한 스크립트 + config.json** 모델입니다.
 
 ```bash
-cd awsome-with-agentcore-gateway
+cd awsome-agentcore-gateway
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
@@ -347,7 +348,8 @@ python3 add_user.py user@example.com --password 'YourPass_1234!'
 ```
 
 - 기본 그룹: `Claude_AWS_Users` (없으면 생성)
-- 출력: `password`, `access_token`
+- 출력: `password`, `access_token`, Cognito `sub`
+- SpendTable에 `USER#{sub}.email` 매핑을 기록 → Users 페이지에 이메일이 바로 표시됩니다
 - Admin UI 권한까지 필요하면 `--admin` (`ClaudeAdmin`)
 
 ### 1-b) 모델 alias 등록 (`add_model.py`)
@@ -492,6 +494,7 @@ Cognito App Client의 토큰 수명이 유효시간입니다.
 | 6 | api_path 차원 — REQUEST stash · RESPONSE UsageTable · Overview provider share | 완료 |
 | 7 | E2E: JWT → inference → DDB (스모크 테스트로 검증) | 완료 |
 | 8 | rate-limits UI를 DDB cap/RPM에 연결 · 미사용 페이지 정리 | 예정 |
+| 9 | Monitoring MVP — UsageTable status/latency + /monitoring 폴링 | 완료 |
 
 ---
 

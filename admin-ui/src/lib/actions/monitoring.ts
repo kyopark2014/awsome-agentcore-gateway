@@ -2,9 +2,19 @@
 
 // Copyright 2026 © Amazon.com and Affiliates: This deliverable is considered Developed Content as defined in the AWS Service Terms.
 
+/**
+ * D1 monitoring — DynamoDB UsageTable aggregates (no admin-api).
+ */
 
-import { adminAPI } from '@/lib/api-client';
-import { withRetry } from '@/lib/utils/retry';
+import {
+  aggregateModels,
+  aggregateOverview,
+  aggregateTopUsers,
+  listUsageSince,
+  toMonitoringEvents,
+} from '@/lib/monitoring-ledger';
+import { resolveUserLabels } from '@/lib/cognito-directory';
+import { listSpendRows } from '@/lib/ledger';
 
 export interface MonitoringOverviewResponse {
   timestamp: string;
@@ -19,15 +29,6 @@ export interface MonitoringOverviewResponse {
   };
 }
 
-/**
- * `GET /admin/monitoring/models` 의 상태 열. `string` 이 아니라 닫힌 유니온이어야 한다 — 서버가 새
- * 값을 추가하면 타입 검사에서 걸려 배지 톤 표를 함께 늘리게 된다. `string` 이던 동안 이 열은 서버가
- * 리터럴 `"ACTIVE"` 를 박아 보내는 것을 아무도 눈치채지 못한 자리였다(항상 초록 = 정보량 0).
- *
- *  - ACTIVE / INACTIVE : `model.model_aliases.status` 의 실제 값
- *  - UNREGISTERED      : 등록부에 없는 alias 인데 최근 1시간 트래픽에 있음
- *                        (usage_logs.model_alias 는 FK 없는 free-text 컬럼)
- */
 export type MonitoringModelStatus = 'ACTIVE' | 'INACTIVE' | 'UNREGISTERED';
 
 export interface MonitoringModelItem {
@@ -81,32 +82,65 @@ export interface MonitoringUsersResponse {
   users: MonitoringUserItem[];
 }
 
+const HOUR = 3600;
+const DAY = 86400;
+
 export async function fetchMonitoringOverview(): Promise<MonitoringOverviewResponse> {
-  return withRetry(() =>
-    adminAPI.get<MonitoringOverviewResponse>('/admin/monitoring/overview')
-  );
+  const since = Math.floor(Date.now() / 1000) - HOUR;
+  const rows = await listUsageSince(since);
+  const agg = aggregateOverview(rows);
+  return {
+    timestamp: new Date().toISOString(),
+    active_models: agg.active_models,
+    last_1h: {
+      total_requests: agg.total_requests,
+      error_count: agg.error_count,
+      error_rate_pct: agg.error_rate_pct,
+      avg_latency_ms: agg.avg_latency_ms,
+      p95_latency_ms: agg.p95_latency_ms,
+      total_cost_usd: agg.total_cost_usd,
+    },
+  };
 }
 
 export async function fetchMonitoringModels(): Promise<MonitoringModelsResponse> {
-  return withRetry(() =>
-    adminAPI.get<MonitoringModelsResponse>('/admin/monitoring/models')
-  );
+  const since = Math.floor(Date.now() / 1000) - HOUR;
+  const rows = await listUsageSince(since);
+  const models = await aggregateModels(rows);
+  return { models };
 }
 
 export async function fetchMonitoringEvents(
   limit = 50,
   eventType: MonitoringEventTypeFilter = 'all',
 ): Promise<MonitoringEventsResponse> {
-  return withRetry(() =>
-    adminAPI.get<MonitoringEventsResponse>('/admin/monitoring/events', {
-      limit,
-      event_type: eventType,
-    })
-  );
+  const since = Math.floor(Date.now() / 1000) - DAY;
+  const rows = await listUsageSince(since);
+  return { events: toMonitoringEvents(rows, eventType, limit) };
 }
 
 export async function fetchMonitoringUsers(limit = 10): Promise<MonitoringUsersResponse> {
-  return withRetry(() =>
-    adminAPI.get<MonitoringUsersResponse>('/admin/monitoring/users', { limit })
-  );
+  const since = Math.floor(Date.now() / 1000) - HOUR;
+  const rows = await listUsageSince(since);
+  const top = aggregateTopUsers(rows, limit);
+  const spend = await listSpendRows().catch(() => []);
+  const spendEmail = new Map(spend.map((s) => [s.user_id, s.email]));
+  const need = top.map((u) => u.user_id).filter((id) => !spendEmail.get(id));
+  const labels = need.length ? await resolveUserLabels(need) : new Map<string, string>();
+
+  return {
+    users: top.map((u) => {
+      const email = spendEmail.get(u.user_id) || labels.get(u.user_id) || u.user_id;
+      return {
+        user_id: u.user_id,
+        email,
+        display_name: email,
+        requests: u.requests,
+        tokens: u.tokens,
+        cost_usd: u.cost_usd,
+        error_rate_pct: u.error_rate_pct,
+        last_request_at: u.last_request_at,
+      };
+    }),
+  };
 }

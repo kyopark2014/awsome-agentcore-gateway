@@ -16,7 +16,13 @@ function fmtTokens(n: number): string {
   return n.toLocaleString();
 }
 
-export function UserSpendTable({ rows }: { rows: UserSpendView[] }) {
+interface Props {
+  rows: UserSpendView[];
+  /** When true (Rate Limits), show editable daily/monthly cap inputs. Users page stays read-only. */
+  editableCaps?: boolean;
+}
+
+export function UserSpendTable({ rows, editableCaps = false }: Props) {
   const [pending, startTransition] = useTransition();
 
   if (rows.length === 0) {
@@ -38,7 +44,7 @@ export function UserSpendTable({ rows }: { rows: UserSpendView[] }) {
             <th className="px-4 py-3 font-semibold">Tokens</th>
             <th className="px-4 py-3 font-semibold">Daily spend / cap</th>
             <th className="px-4 py-3 font-semibold">Monthly spend / cap</th>
-            <th className="px-4 py-3 font-semibold">Caps</th>
+            {editableCaps ? <th className="px-4 py-3 font-semibold">Caps</th> : null}
           </tr>
         </thead>
         <tbody>
@@ -67,47 +73,49 @@ export function UserSpendTable({ rows }: { rows: UserSpendView[] }) {
                   / {r.monthly_cap_usd == null ? '—' : fmtUsd(r.monthly_cap_usd)}
                 </span>
               </td>
-              <td className="px-4 py-3">
-                <form
-                  className="flex flex-wrap items-end gap-2"
-                  action={(fd) => {
-                    startTransition(async () => {
-                      await updateUserCapsAction(fd);
-                    });
-                  }}
-                >
-                  <input type="hidden" name="user_id" value={r.user_id} />
-                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
-                    daily
-                    <input
-                      name="daily_cap_usd"
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      defaultValue={r.daily_cap_usd ?? ''}
-                      className="w-20 rounded border border-border bg-background px-2 py-1 text-xs"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
-                    monthly
-                    <input
-                      name="monthly_cap_usd"
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      defaultValue={r.monthly_cap_usd ?? ''}
-                      className="w-24 rounded border border-border bg-background px-2 py-1 text-xs"
-                    />
-                  </label>
-                  <button
-                    type="submit"
-                    disabled={pending}
-                    className="rounded bg-primary px-2 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+              {editableCaps ? (
+                <td className="px-4 py-3">
+                  <form
+                    className="flex flex-wrap items-end gap-2"
+                    action={(fd) => {
+                      startTransition(async () => {
+                        await updateUserCapsAction(fd);
+                      });
+                    }}
                   >
-                    Save
-                  </button>
-                </form>
-              </td>
+                    <input type="hidden" name="user_id" value={r.user_id} />
+                    <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                      daily
+                      <input
+                        name="daily_cap_usd"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        defaultValue={r.daily_cap_usd ?? ''}
+                        className="w-20 rounded border border-border bg-background px-2 py-1 text-xs"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                      monthly
+                      <input
+                        name="monthly_cap_usd"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        defaultValue={r.monthly_cap_usd ?? ''}
+                        className="w-24 rounded border border-border bg-background px-2 py-1 text-xs"
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={pending}
+                      className="rounded bg-primary px-2 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
+                    >
+                      Save
+                    </button>
+                  </form>
+                </td>
+              ) : null}
             </tr>
           ))}
         </tbody>

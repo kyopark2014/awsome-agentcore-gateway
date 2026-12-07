@@ -6,6 +6,7 @@
  */
 
 import {
+  AdminGetUserCommand,
   CognitoIdentityProviderClient,
   ListUsersCommand,
   type UserType,
@@ -102,13 +103,63 @@ export async function resolveUserLabel(userId: string): Promise<string> {
   return dir.get(userId)?.label || userId;
 }
 
+async function adminGetLabel(
+  client: CognitoIdentityProviderClient,
+  poolId: string,
+  userId: string,
+): Promise<CognitoUserLabel | null> {
+  try {
+    // In this pool Username == sub (UUID); email is an attribute.
+    const out = await client.send(
+      new AdminGetUserCommand({ UserPoolId: poolId, Username: userId }),
+    );
+    const attrs = (out.UserAttributes || []).map((a) => ({
+      Name: a.Name,
+      Value: a.Value,
+    }));
+    return toLabel({ Username: out.Username, Attributes: attrs });
+  } catch {
+    return null;
+  }
+}
+
 export async function resolveUserLabels(
   userIds: Iterable<string>,
 ): Promise<Map<string, string>> {
   const dir = await getCognitoDirectory();
   const out = new Map<string, string>();
+  const missing: string[] = [];
   for (const id of userIds) {
-    out.set(id, dir.get(id)?.label || id);
+    const hit = dir.get(id);
+    if (hit) out.set(id, hit.label);
+    else missing.push(id);
+  }
+
+  if (missing.length) {
+    const cfg = getAppConfig();
+    const poolId = (cfg.cognito_user_pool_id || process.env.COGNITO_USER_POOL_ID || '').trim();
+    if (poolId) {
+      const region = (
+        cfg.cognito_region ||
+        process.env.COGNITO_REGION ||
+        process.env.AWS_REGION ||
+        cfg.region ||
+        'ap-northeast-2'
+      ).trim();
+      const client = clientFor(region);
+      for (const id of missing) {
+        const label = await adminGetLabel(client, poolId, id);
+        if (label) {
+          dir.set(label.sub, label);
+          out.set(id, label.label);
+        } else {
+          out.set(id, id);
+        }
+      }
+      if (cache) cache.bySub = dir;
+    } else {
+      for (const id of missing) out.set(id, id);
+    }
   }
   return out;
 }
