@@ -181,26 +181,183 @@ admin-ui는 이를 읽어 집계합니다. Body 로깅은 MVP에서 기본 비�
 
 ---
 
-## 4. Interceptor + DynamoDB (usage-interceptor 샘플)
+## 4. Interceptor + DynamoDB (core)
 
-소스: `interceptors/` (샘플 CFN ZipFile에서 추출·유지보수).
+소스: `interceptors/` (AgentCore Gateway에 attach되는 REQUEST / RESPONSE Lambda).
 
-| Lambda | 역할 |
-|--------|------|
-| REQUEST | JWT claim → user, DDB cap 조회, over-budget면 차단, REQUEST_ID→user 컨텍스트 저장, (옵션) model allowlist |
-| RESPONSE | usage 추출, cost 계산, spend ADD, EMF emit, **api_path** 기록 |
-| Rollover | 일/월 카운터 아카이브(S3) 후 리셋 |
+| Lambda | 파일 | 역할 |
+|--------|------|------|
+| REQUEST | `request_interceptor.py` | JWT → user, model allowlist, SpendTable cap 검사, RequestContext stash |
+| RESPONSE | `response_interceptor.py` | usage/cost 파싱, Spend ADD, UsageTable 이벤트, CloudWatch EMF |
+| Rollover | `rollover.py` | 일/월 spend 카운터 S3 아카이브 후 원자적 리셋 |
 
 ### DDB 스키마 (핵심)
 
 | 테이블 | 키 | 용도 |
 |--------|-----|------|
 | SpendTable | `pk = USER#{user}` | daily/monthly spend·cap |
-| RequestContextTable | `REQUEST_ID` (+ TTL) | REQUEST→RESPONSE 신원 연결 |
-| UsageTable (본 프로젝트 확장) | `pk = USER#{user}`, `sk = TS#{iso}#{id}` | path/model/tokens drill-down |
+| RequestContextTable | `request_id` (+ TTL) | REQUEST→RESPONSE 신원·path·model 연결 |
+| UsageTable | `pk = USER#{user}`, `sk = TS#{iso}#{id}` | 요청 단위 drill-down · 모니터링 |
+| ModelsTable | `alias` | ACTIVE alias · provider_model_id · $/1k |
 
-Admin Limits UI는 SpendTable의 `daily_cap_usd` / `monthly_cap_usd` (및 RPM 필드를 확장)를 편집합니다.  
-REQUEST interceptor는 ≤60s 캐시 후 반영(샘플과 동일).
+Admin Limits UI는 SpendTable의 `daily_cap_usd` / `monthly_cap_usd`를 편집합니다.  
+REQUEST는 사용자 상태 ≤60s 캐시 후 반영합니다.
+
+### 4.1 REQUEST — 신원 · 컨텍스트 stash · 예산 차단
+
+Gateway envelope의 `gatewayRequest`에서 Bearer JWT를 읽고 `USER_CLAIM`(기본 `sub`)으로 user를 결정합니다.  
+RESPONSE 쪽에는 request header가 안 넘어오므로, `REQUEST_ID`로 RequestContextTable에 user / api_path / model을 먼저 넣습니다.
+
+```python
+# interceptors/request_interceptor.py (발췌)
+
+def _user_id(headers):
+    auth = (headers or {}).get("authorization") or ""
+    if not auth.lower().startswith("bearer "):
+        return "unknown", "default"
+    claims = _decode_jwt(auth.split(" ", 1)[1])
+    return (
+        claims.get(CLAIM) or claims.get("email") or claims.get("sub") or "unknown",
+        claims.get("custom:team") or claims.get("team") or "default",
+    )
+
+def _stash_context(req_id, user, team, api_path="", model_alias="", provider_model=""):
+    """RESPONSE가 읽을 (user, path, model) — TTL 5분."""
+    ddb.put_item(TableName=CONTEXT_TABLE, Item={
+        "request_id": {"S": req_id},
+        "user": {"S": user},
+        "team": {"S": team},
+        "api_path": {"S": api_path},
+        "model_alias": {"S": model_alias},
+        "ttl": {"N": str(int(time.time()) + 300)},
+        ...
+    })
+
+def lambda_handler(event, context):
+    req = (event.get("http") or {}).get("gatewayRequest", {})
+    headers = {k.lower(): v for k, v in (req.get("headers") or {}).items()}
+    user, team = _user_id(headers)
+    api_path = (req.get("path") or "").removeprefix("/inference") or "/"
+
+    # ACTIVE ModelsTable alias만 통과 · body.model → provider_model_id rewrite
+    _stash_context(req_id, user, team, api_path, model_alias, provider_model)
+
+    daily_spend, daily_cap, monthly_spend, monthly_cap = _lookup_state(user)
+    if daily_spend >= daily_cap:
+        return _deny(user, "daily", daily_spend, daily_cap)      # HTTP 403
+    if monthly_spend >= monthly_cap:
+        return _deny(user, "monthly", monthly_spend, monthly_cap)
+    return rewrite or _passthrough()
+```
+
+예산 초과는 **403**(Codex가 429를 재시도로 삼키는 것 방지)과 OpenAI-shaped `BUDGET_EXCEEDED` 본문으로 돌려줍니다.  
+stash 실패 시 enforce 모드에서는 **503**으로 막아 spend가 `unknown`에 쌓이지 않게 합니다.
+
+### 4.2 RESPONSE — usage · cost · Spend ADD · Usage 이벤트
+
+성공 응답 body에서 Anthropic/OpenAI usage를 분해하고, MODELS_TABLE 단가로 비용을 계산한 뒤 SpendTable을 ADD합니다.  
+같은 요청을 UsageTable에 남겨 Overview·모니터링이 읽습니다.
+
+```python
+# interceptors/response_interceptor.py (발췌)
+
+def _extract_usage(body):
+    """→ (uncached_in, out, cache_read, cache_write_5m, cache_write_1h)"""
+    u = (body or {}).get("usage") or {}
+    if "input_tokens" in u:          # Anthropic Messages
+        ...
+    if "prompt_tokens" in u:         # OpenAI (cached는 prompt 부분집합)
+        ...
+
+def _bump_spend(user, cost):
+    ddb.update_item(
+        TableName=TABLE,
+        Key={"pk": {"S": f"USER#{user}"}},
+        UpdateExpression=(
+            "ADD daily_spend_usd :c, monthly_spend_usd :c "
+            "SET updated_at = :ts"
+        ),
+        ExpressionAttributeValues={":c": {"N": f"{cost:.8f}"}, ...},
+    )
+
+def _write_usage_event(..., status_code=200, latency_ms=0.0, detail=""):
+    """모니터링 SoT — user × api_path × model + status/latency."""
+    ddb.put_item(TableName=USAGE_TABLE, Item={
+        "pk": {"S": f"USER#{user}"},
+        "sk": {"S": f"TS#{iso}#{req_id}"},
+        "api_path": {"S": api_path},
+        "model": {"S": model},
+        "cost_usd": {"N": f"{cost:.8f}"},
+        "status_code": {"N": str(status_code)},
+        "ok": {"N": "1" if status_code < 400 else "0"},
+        "latency_ms": {"N": f"{latency_ms:.2f}"},
+        ...
+    })
+
+def lambda_handler(event, context):
+    resp = (event.get("http") or {}).get("gatewayResponse") or {}
+    status = resp.get("statusCode", 200)
+    user, team, api_path, model_alias, provider_model = _fetch_context(req_id)
+
+    if status >= 400:
+        _write_usage_event(..., status_code=status, detail=err_head)
+        return PASS
+
+    in_tok, out_tok, ... = _extract_usage(_decode_body(resp.get("body"), ...))
+    cost = _cost(model, in_tok, out_tok, ...)
+    if cost > 0 and user != "unknown":
+        _bump_spend(user, cost)          # 원장 먼저
+    _write_usage_event(...)              # 대시보드/모니터링
+    _emf(...)                            # CloudWatch Embedded Metric Format
+    return PASS                          # 응답 body는 그대로 통과
+```
+
+### 4.3 Rollover — 일/월 카운터 리셋
+
+EventBridge Scheduler가 `{"period":"daily"|"monthly"}`로 호출합니다.  
+각 사용자 spend를 S3에 아카이브한 뒤, 동시 RESPONSE ADD를 보존하려고 **subtract**로 카운터를 내립니다.
+
+```python
+# interceptors/rollover.py (요지)
+# 1) SpendTable scan → 현재 *_spend_usd 읽기
+# 2) s3://ARCHIVE_BUCKET/{period}/{date}/{user}.json.gz 기록
+# 3) UpdateExpression: ADD daily_spend_usd :neg  (동시 증가분 보존)
+# 4) last_daily_rollover_ts / last_monthly_rollover_ts 로 멱등
+```
+
+### 4.4 Dashboard 읽기 계층
+
+admin-ui는 Aurora/admin-api 없이 ECS task role로 DDB를 직접 읽습니다.
+
+| 모듈 | 역할 |
+|------|------|
+| `admin-ui/src/lib/ddb.ts` | low-level GetItem / Query / Scan |
+| `admin-ui/src/lib/ledger.ts` | SpendRow · UsageEvent 파싱, Overview 집계 |
+| `admin-ui/src/lib/monitoring-ledger.ts` | 최근 1h/24h 성공률·latency·Event Log |
+| `admin-ui/src/lib/actions/*.ts` | Next.js server actions (Users / Models / Limits / Monitoring) |
+
+```ts
+// admin-ui/src/lib/ledger.ts (발췌)
+export interface SpendRow {
+  user_id: string;
+  email: string | null;          // add_user 시드 / Cognito backfill
+  daily_spend_usd: number;
+  monthly_spend_usd: number;
+  daily_cap_usd: number | null;
+  monthly_cap_usd: number | null;
+}
+
+export function parseSpendItem(item: DdbItem): SpendRow | null {
+  const pk = String(item.pk ?? "");
+  if (!pk.startsWith("USER#")) return null;
+  return {
+    user_id: pk.slice("USER#".length),
+    email: item.email ? String(item.email) : null,
+    daily_spend_usd: Number(item.daily_spend_usd ?? 0),
+    ...
+  };
+}
+```
 
 ---
 
@@ -217,6 +374,79 @@ REQUEST interceptor는 ≤60s 캐시 후 반영(샘플과 동일).
 - Admin UI (브라우저 SSO): Cognito **Hosted UI** Authorization Code.  
 상세 값은 [Dashboard 설정](#dashboard-설정) 참고.
 - 별도 API 키 발급은 없습니다. JWT만 사용합니다.
+- 사내 IdP(Entra ID / Okta / ADFS 등)와 붙이려면 아래 [SSO 활용](#sso-활용)을 보세요.
+
+---
+
+## SSO 활용
+
+본 프로젝트의 앱(Admin UI · Inference CLI)은 **항상 Cognito User Pool JWT**만 검증합니다.  
+사내 SSO를 쓰려면 Cognito를 **브리지(SP)** 로 두고, 외부 IdP를 User Pool에 **Federation(Identity Provider)** 으로 연결합니다.  
+사용자가 Entra/Okta 등으로 로그인해도, 최종적으로 앱이 받는 것은 Cognito가 발급한 access/id/refresh 토큰입니다.
+
+```text
+사용자
+  → Cognito Hosted UI / Managed Login
+      → (선택) 외부 IdP: SAML 2.0 또는 OIDC
+  → Cognito가 IdP assertion/token 수신 · attribute mapping
+  → Cognito JWT 발급
+  → Admin UI callback 또는 auth-helper / Gateway CUSTOM_JWT
+```
+
+참고 문서 (AWS):
+
+| 주제 | 링크 |
+|------|------|
+| User Pool third-party IdP 개요 | [User pool sign-in with third party identity providers](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-identity-federation.html) |
+| OIDC IdP 연결 | [Using OIDC identity providers with a user pool](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-oidc-idp.html) |
+| SAML 2.0 IdP 연결 | [Using SAML identity providers with a user pool](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-saml-idp.html) |
+| Federation 엔드포인트 (ACS / idpresponse) | [Identity provider and relying party endpoints](https://docs.aws.amazon.com/cognito/latest/developerguide/federation-endpoints.html) |
+| IdP API (`CreateIdentityProvider`) | [CreateIdentityProvider](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_CreateIdentityProvider.html) |
+| Hosted UI / Managed Login | [User pool managed login](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-managed-login.html) |
+
+> User Pool Federation ≠ Cognito **Identity Pools**(구 Federated Identities).  
+> 본 Gateway/Dashboard는 User Pool JWT만 사용하므로 Identity Pool은 필요 없습니다.
+
+### OIDC로 연동 (예: Microsoft Entra ID, Okta)
+
+1. IdP에 앱을 등록하고 **Client ID / Client Secret**, issuer(`https://…/v2.0`), 필요 시 discovery URL을 확보합니다.
+2. Cognito User Pool → **Social and custom providers** → **OpenID Connect** IdP 추가  
+   (`provider_type = OIDC`, `oidc_issuer`, `client_id`, `client_secret`, `authorize_scopes`에 `openid` 포함).
+3. **Attribute mapping**: IdP `email` → Cognito `email`(필수), `sub`/`oid` → username 규칙, 그룹 claim은 필요 시 custom attribute.
+4. IdP의 redirect / callback에 Cognito 응답 URL을 등록합니다.  
+   `https://{cognito-domain}/oauth2/idpresponse`
+5. App client의 **Supported identity providers**에 `COGNITO` + 해당 IdP 이름을 포함합니다.
+6. Hosted UI authorize 시 `identity_provider=<IdPName>` 으로 IdP를 고정하거나, 로그인 화면에서 IdP 버튼을 노출합니다.
+
+Entra ID(OIDC) + 그룹→팀 매핑까지 포함한 운영 예시는 형제 저장소를 참고하세요:  
+[`awsome-gw-federated-with-entra-id` / entra-id-federation.md](https://github.com/kyopark2014/awsome-gw-federated-with-entra-id/blob/main/entra-id-federation.md)
+
+### SAML 2.0으로 연동 (예: ADFS, Shibboleth, Entra SAML)
+
+1. IdP에서 SAML 메타데이터 XML(또는 Metadata URL)을 받습니다.
+2. Cognito에 **SAML** IdP를 추가하고 메타데이터를 업로드/URL로 지정합니다.
+3. IdP(SP) 쪽에 Cognito를 Relying Party로 등록합니다.
+
+| IdP에 넣을 값 | 형식 |
+|---------------|------|
+| SP Entity ID | `urn:amazon:cognito:sp:{userPoolId}` |
+| ACS (Assertion Consumer Service) URL | `https://{cognito-domain}/saml2/idpresponse` |
+| (선택) SLO URL | `https://{cognito-domain}/saml2/logout` (POST) |
+
+4. Attribute mapping으로 `email` 등 필수 속성을 맞춥니다.
+5. App client Supported IdPs에 SAML IdP를 추가하고, Admin callback / logout URL은 기존과 동일하게 HTTPS로 둡니다.
+
+### 이 프로젝트에 붙일 때 체크리스트
+
+| 항목 | 설명 |
+|------|------|
+| Gateway `CUSTOM_JWT` | 계속 같은 User Pool `discoveryUrl` / JWKS — federation 사용자도 동일 issuer JWT |
+| `USER_CLAIM` | Interceptor는 기본 `sub`(Cognito UUID). 이메일로 집계하려면 claim·매핑을 맞출 것 |
+| Admin UI | Hosted UI Authorization Code 유지. IdP만 App client에 추가하면 SSO 버튼/리다이렉트 가능 |
+| CLI (`auth-helper`) | 동일 User Pool 토큰. IdP 로그인은 브라우저 경로가 필요하면 Hosted UI authorize를 사용 |
+| Pre Token Generation (옵션) | IdP 그룹 → Cognito 그룹/커스텀 claim 주입 시 Lambda trigger 사용 (Entra 예시 저장소 참고) |
+
+기본 배포는 로컬 Cognito 사용자(이메일/비밀번호)입니다. Federation은 **User Pool에 IdP만 추가**하면 되며, Gateway·Interceptor 코드 변경은 보통 필요 없습니다.
 
 ---
 
@@ -544,39 +774,3 @@ Cognito App Client의 토큰 수명이 유효시간입니다.
 권장: Inference는 `oidc-token.py`로 Access를 갱신하세요.  
 정적 Bearer를 붙이면 1시간마다 토큰을 다시 발급해야 합니다.  
 실측·client id 등 상세 값은 로컬 `cheat-sheet.md`를 참고하세요.
-
----
-
-## 8. 구현 로드맵
-
-| 단계 | 내용 | 상태 |
-|------|------|------|
-| 0 | prestudy · Dashboard 채택 · B 직결 | 완료 |
-| 1 | admin-ui 이식 · Dashboard 네비 슬림화 | 완료 |
-| 2 | interceptors 소스 적재 (샘플 기반) | 완료 |
-| 3 | `installer.py` — DDB · Lambda · Gateway · ECS | 완료 |
-| 4 | admin-ui → DDB 데이터 계층 (`lib/ddb`, `lib/ledger`, actions) | 완료 |
-| 5 | Users 페이지를 spend/cap 뷰로 개편 | 완료 |
-| 6 | api_path 차원 — REQUEST stash · RESPONSE UsageTable · Overview provider share | 완료 |
-| 7 | E2E: JWT → inference → DDB (스모크 테스트로 검증) | 완료 |
-| 8 | rate-limits UI를 DDB cap/RPM에 연결 · 미사용 페이지 정리 | 예정 |
-| 9 | Monitoring MVP — UsageTable status/latency + /monitoring 폴링 | 완료 |
-
----
-
-## 9. 로컬 개발 (Dashboard만)
-
-```bash
-cd admin-ui
-npm ci
-# .env.local: OIDC + SPEND_TABLE (또는 mock)
-npm run dev
-```
-
-ECS와 동일하게 `output: 'standalone'` Docker 빌드를 사용합니다.
-
----
-
-## 10. 한 줄 요약
-
-**AgentCore Gateway가 LLM 프록시**, **Interceptor+DDB가 사용자별 limiting·원장**, **ECS의 슬림 admin-ui가 Dashboard**이며, 전부 `installer.py` **→** `application/config.json` 으로 설치합니다.
