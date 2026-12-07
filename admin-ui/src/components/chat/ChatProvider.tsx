@@ -100,15 +100,20 @@ export function useChatPanelOptional(): ChatContextValue | null {
  * 페이지가 자기 화면 컨텍스트를 등록하는 hook. 마운트 시 등록, 언마운트 시 정리.
  * server component 페이지는 직접 못 쓰므로 client 자식(또는 RegisterScreenContext)에서 호출.
  *
+ * ChatProvider 가 아직 layout 에 안 묶인 경우(퀵챗 미활성)에는 no-op —
+ * 모니터링/예산 등 RegisterScreenContext 사용 페이지가 throw 하지 않게 한다.
+ *
  * 예: useRegisterScreenContext({ page: "운영 모니터링", period: "최근 1시간", data });
  */
 export function useRegisterScreenContext(ctx: ScreenContext | null) {
-  const { setScreenContext } = useChatPanel();
+  const panel = useChatPanelOptional();
+  const setScreenContext = panel?.setScreenContext;
   // ctx 를 직렬화해 의존성으로 — 내용이 바뀔 때만 재등록(매 렌더 방지).
   const key = ctx ? JSON.stringify(ctx) : null;
   useEffect(() => {
+    if (!setScreenContext) return;
     setScreenContext(ctx);
     return () => setScreenContext(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, setScreenContext]);
 }

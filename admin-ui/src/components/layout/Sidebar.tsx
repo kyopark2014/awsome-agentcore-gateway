@@ -78,9 +78,7 @@ export function Sidebar({ role }: SidebarProps) {
   return (
     <aside className="w-64 flex-shrink-0 flex flex-col border-r border-sidebar-border bg-sidebar-background">
       <div className="flex h-16 items-center gap-2 border-b border-sidebar-border px-6">
-        <div className="flex h-8 w-8 items-center justify-center rounded-apple-sm bg-[#1b2430]">
-          <BrandLogo size={21} idSuffix="sidebar" />
-        </div>
+        <BrandLogo size={32} idSuffix="sidebar" />
         <span className="text-sm font-semibold text-sidebar-foreground">
           AgentCore LLM Gateway
         </span>
@@ -115,7 +113,7 @@ export function Sidebar({ role }: SidebarProps) {
 
       <div className="flex flex-col gap-3 border-t border-sidebar-border px-4 py-3">
         <ThemeToggle />
-        <p className="px-2 text-xs text-muted-foreground">D1 Usage Dashboard (ECS)</p>
+        <p className="px-2 text-xs text-muted-foreground">Usage Dashboard (ECS)</p>
       </div>
     </aside>
   );

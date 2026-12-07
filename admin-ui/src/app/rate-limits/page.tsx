@@ -47,7 +47,7 @@ async function LimitsBody({ period }: { period: string }) {
       </div>
 
       <div className="glass rounded-apple p-5 text-sm text-muted-foreground">
-        D1 기준 limits 화면입니다. 현재는 사용자별 일/월 cap을 DynamoDB `SpendTable`
+        Limits 화면입니다. 현재는 사용자별 일/월 cap을 DynamoDB `SpendTable`
         에서 직접 관리합니다. 분당 RPM/TPM의 독립 편집 UI는 다음 단계에서
         추가하며, 지금은 interceptor 기반 예산 차단과 월간 사용량 원장이 우선입니다.
       </div>

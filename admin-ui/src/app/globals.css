@@ -6,9 +6,9 @@
 
 /*
  * Design system — "Glass" (2026 redesign)
- * - Dark  : Space Black + aurora gradient + neon teal/pink/sky
- * - Light : near-white + faint aurora tint + vivid teal/pink/sky
- * Accent roles: teal=primary, sky=secondary, pink=emphasis/limit, violet=4th series.
+ * - Dark  : Space Black + aurora gradient + soft blue/pink/sky
+ * - Light : near-white + faint aurora tint + soft blue primary
+ * Accent roles: soft-blue=primary, sky=secondary, pink=emphasis/limit, violet=4th series.
  */
 
 @layer base {
@@ -23,18 +23,18 @@
     --popover: 0 0% 100%;
     --popover-foreground: 220 17% 7%;
 
-    /* teal primary (vivid for light bg) */
-    --primary: 175 84% 32%;             /* #0d9488 */
+    /* soft blue primary (light) */
+    --primary: 210 85% 48%;             /* #1689e8 */
     --primary-foreground: 0 0% 100%;
 
-    --secondary: 200 30% 96%;
-    --secondary-foreground: 175 77% 26%;
+    --secondary: 210 40% 96%;
+    --secondary-foreground: 210 70% 32%;
 
     --muted: 220 20% 96%;
     --muted-foreground: 217 10% 41%;    /* #5e6673 */
 
-    --accent: 175 60% 95%;
-    --accent-foreground: 175 77% 26%;
+    --accent: 210 70% 95%;
+    --accent-foreground: 210 70% 32%;
 
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
@@ -47,7 +47,7 @@
 
     --border: 220 22% 92%;              /* #e6e9ef */
     --input: 220 22% 90%;
-    --ring: 175 84% 32%;
+    --ring: 210 85% 48%;
 
     /* Apple-style corner radii (generous, continuous-corner feel).
        shadcn reads --radius for lg/md/sm; the scale below is for our own use. */
@@ -60,16 +60,15 @@
 
     --sidebar-background: 220 40% 99%;
     --sidebar-foreground: 217 10% 38%;
-    --sidebar-primary: 175 84% 32%;
+    --sidebar-primary: 210 85% 48%;
     --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 175 60% 95%;
-    --sidebar-accent-foreground: 175 77% 26%;
+    --sidebar-accent: 210 70% 95%;
+    --sidebar-accent-foreground: 210 70% 32%;
     --sidebar-border: 220 22% 92%;
-    --sidebar-ring: 175 84% 32%;
+    --sidebar-ring: 210 85% 48%;
 
-    /* Chart palette — soft-but-vivid (틸/스카이/핑크 중간 채도). chartTheme.ts
-       CATEGORICAL_PALETTE 와 동일 색을 HSL 토큰으로(recharts 가 var 로 읽음). */
-    --chart-1: 172 66% 50%;             /* teal-400  #2dd4bf */
+    /* Chart palette — soft blue first. chartTheme.ts CATEGORICAL_PALETTE와 맞춤. */
+    --chart-1: 210 90% 58%;             /* soft blue #4aa3f0 */
     --chart-2: 199 92% 60%;             /* sky-400   #38bdf8 */
     --chart-3: 330 81% 70%;             /* pink-400  #f472b6 */
     --chart-4: 255 92% 76%;             /* violet-400#a78bfa */
@@ -79,9 +78,9 @@
     --glass-bg: 255 255 255 / 0.82;                 /* card surface (rgba parts) */
     --glass-border: 220 22% 92%;
     --glass-blur: 14px;
-    --aurora-1: 13 148 136 / 0.10;                  /* teal */
+    --aurora-1: 56 189 248 / 0.12;                  /* soft blue */
     --aurora-2: 219 39 119 / 0.06;                  /* pink */
-    --aurora-3: 2 132 199 / 0.08;                   /* sky */
+    --aurora-3: 14 165 233 / 0.08;                  /* sky */
     --hover-shadow: 0 18px 40px -16px rgba(20,30,55,.28), 0 0 0 1px hsl(var(--primary) / .3);
     --hover-translate: -4px;
 
@@ -102,9 +101,9 @@
     --popover: 220 11% 7%;
     --popover-foreground: 210 10% 96%;
 
-    /* teal primary (neon for dark bg) */
-    --primary: 172 66% 50%;             /* #2dd4bf */
-    --primary-foreground: 168 80% 10%;
+    /* soft blue primary (dark) */
+    --primary: 205 90% 65%;             /* #5eb8f7 */
+    --primary-foreground: 210 80% 12%;
 
     --secondary: 220 10% 14%;
     --secondary-foreground: 210 10% 96%;
@@ -112,33 +111,33 @@
     --muted: 220 10% 14%;
     --muted-foreground: 219 7% 63%;     /* #9a9fa8 */
 
-    --accent: 172 40% 16%;
-    --accent-foreground: 172 66% 70%;
+    --accent: 210 40% 18%;
+    --accent-foreground: 205 90% 75%;
 
     --destructive: 0 72% 45%;
     --destructive-foreground: 0 0% 100%;
 
     --warning: 33 90% 55%;
-    --warning-foreground: 168 80% 10%;
+    --warning-foreground: 210 80% 12%;
 
     --success: 158 64% 52%;             /* #34d399 */
-    --success-foreground: 168 80% 10%;
+    --success-foreground: 210 80% 12%;
 
     --border: 220 13% 16%;              /* 다크 배경보다 살짝 밝은 은은한 구분선 (순백 금지) */
     --input: 220 10% 18%;
-    --ring: 172 66% 50%;
+    --ring: 205 90% 65%;
 
     --sidebar-background: 225 9% 9%;    /* #141518 */
     --sidebar-foreground: 219 7% 63%;
-    --sidebar-primary: 172 66% 50%;
-    --sidebar-primary-foreground: 168 80% 10%;
-    --sidebar-accent: 172 40% 16%;
-    --sidebar-accent-foreground: 172 66% 70%;
+    --sidebar-primary: 205 90% 65%;
+    --sidebar-primary-foreground: 210 80% 12%;
+    --sidebar-accent: 210 40% 18%;
+    --sidebar-accent-foreground: 205 90% 75%;
     --sidebar-border: 220 13% 14%;
-    --sidebar-ring: 172 66% 50%;
+    --sidebar-ring: 205 90% 65%;
 
-    /* Chart palette — soft-but-vivid (dark, 동일 hue). chartTheme.ts 와 일치. */
-    --chart-1: 172 66% 50%;             /* teal-400  */
+    /* Chart palette — soft blue first (dark). */
+    --chart-1: 210 90% 62%;             /* soft blue */
     --chart-2: 199 92% 60%;             /* sky-400   */
     --chart-3: 330 81% 70%;             /* pink-400  */
     --chart-4: 255 92% 76%;             /* violet-400*/
@@ -148,9 +147,9 @@
     --glass-bg: 255 255 255 / 0.05;                 /* translucent light film */
     --glass-border: 0 0% 100%;
     --glass-blur: 12px;
-    --aurora-1: 20 184 166 / 0.26;                  /* teal  */
+    --aurora-1: 56 189 248 / 0.28;                  /* soft blue */
     --aurora-2: 244 114 182 / 0.18;                 /* pink  */
-    --aurora-3: 56 189 248 / 0.15;                  /* sky   */
+    --aurora-3: 14 165 233 / 0.16;                  /* sky   */
     --hover-shadow: 0 18px 40px -12px rgba(0,0,0,.6), 0 0 0 1px hsl(var(--primary) / .4), 0 0 28px -6px hsl(var(--primary) / .45);
     --hover-translate: -4px;
 
@@ -370,13 +369,13 @@
        탁하게 만들던 문제 해소(§60). tone 미지정 fallback 용으로만 옅게. */
     font-variant-numeric: tabular-nums;
   }
-  /* teal — 긍정/활성 (ACTIVE, NORMAL, DEVELOPER) */
+  /* soft blue — 긍정/활성 (ACTIVE, NORMAL, DEVELOPER); class name kept for callers */
   .badge-teal {
-    background: linear-gradient(135deg, hsl(174 72% 56% / 0.22), hsl(190 90% 60% / 0.10) 70%, transparent);
-    color: hsl(176 75% 30%);
-    box-shadow: inset 0 0 0 1px hsl(174 72% 45% / 0.28);
+    background: linear-gradient(135deg, hsl(210 90% 58% / 0.22), hsl(199 90% 70% / 0.10) 70%, transparent);
+    color: hsl(210 75% 36%);
+    box-shadow: inset 0 0 0 1px hsl(210 80% 48% / 0.28);
   }
-  .dark .badge-teal { color: hsl(172 70% 70%); }
+  .dark .badge-teal { color: hsl(205 90% 75%); }
   /* sky — 정보/보조 (TEAM_LEADER, TEAM) */
   .badge-sky {
     background: linear-gradient(135deg, hsl(199 92% 64% / 0.22), hsl(210 90% 70% / 0.10) 70%, transparent);

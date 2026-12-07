@@ -1,18 +1,19 @@
-# AgentCore LLM Gateway (B + D1 Dashboard on ECS)
+# AgentCore LLM Gateway (Dashboard on ECS)
 
-클라이언트가 **Amazon Bedrock AgentCore Gateway** `/inference`에 직결하고,  
+여기서 클라이언트는 **Amazon Bedrock AgentCore Gateway** `/inference`를 이용하여 LLM 모델을 사용할 수 있습니다.  
 **Request/Response Interceptor + DynamoDB**로 사용자별 토큰·비용·API limiting을 집행하며,  
-**Admin Dashboard(D1)** 를 **ECS Fargate**에 올리는 프로젝트입니다.
+**ECS Fargate**로 **Admin Dashboard**를 구성하고 LLM Gateway의 현황을 모니터링합니다.
 
-인프라는 `claude-managed-agent/installer.py`와 같은 방식의 **boto3 `installer.py`** 로 설치하고,  
-결과는 `application/config.json`에 기록합니다.
+저장소명: `awsome-agentcore-gateway`  
+GitHub: https://github.com/kyopark2014/awsome-agentcore-gateway  
+(이전 로컬/원격명 `awsome-with-agentcore-gateway` 는 폐기 · 사용하지 않음)
 
 참고:
 
 - 사전 검토: [`prestudy.md`](./prestudy.md)
-- Interceptor / DDB 원장: [aws-samples/sample-agentcore-gateway-usage-interceptor](https://github.com/aws-samples/sample-agentcore-gateway-usage-interceptor)
-- Dashboard UI: `admin-ui/` (D1 — Overview / Users / Models / Limits)
-- 설치 스크립트 스타일: `claude-managed-agent/installer.py` (+ ECS는 `strands-work` 패턴)
+- Interceptor / DDB 예제: [aws-samples/sample-agentcore-gateway-usage-interceptor](https://github.com/aws-samples/sample-agentcore-gateway-usage-interceptor)
+- Dashboard UI: `admin-ui` (Overview / Users / Models / Limits / **Monitoring**)
+- **SoT** = Source of Truth (진실의 원천 · 권위 있는 데이터/설정 원본)
 
 ---
 
@@ -43,7 +44,7 @@ DynamoDB (SpendTable / RequestContext / Usage events)
 | LLM 진입점 | AgentCore Gateway `/inference` (방안 **B**) |
 | 사용자 토큰 관리 | JWT claim(`sub` 등) + Interceptor |
 | API limiting | **DynamoDB** (필수; 이후 Valkey hot path 옵션) |
-| 사용량 SoT | DDB ledger (Dashboard **D1**) |
+| 사용량 SoT (Source of Truth) | DDB ledger (Dashboard) |
 | Admin UI | ECS Fargate + ALB (`admin-ui/`) |
 | 설치 | `installer.py` → `application/config.json` |
 
@@ -56,7 +57,7 @@ DynamoDB (SpendTable / RequestContext / Usage events)
 | `/inference/v1/chat/completions` | OpenAI Chat Completions |
 | `/inference/model/{model}/invoke` | Bedrock InvokeModel |
 
-대시보드·원장 집계 축: **`user` × `api_path` × `model`**.  
+대시보드·원장 집계 축: `user` **×** `api_path` **×** `model`.  
 Overview **Provider share** 는 `api_path` 방언으로 제공사를 묶습니다  
 (`/v1/messages`→Anthropic, `/v1/responses`·`/v1/chat/completions`→OpenAI, `/model/…/invoke`→Bedrock).  
 claude-code / codex / cowork 같은 client 태그는 사용하지 않습니다.
@@ -90,7 +91,7 @@ awsome-agentcore-gateway/
 │   ├── rollover.py
 │   └── gateway_wiring.py
 ├── auth-helper/              ← OIDC 토큰 helper (샘플 기반)
-├── admin-ui/                 ← Next.js D1 Dashboard (ECS 이미지)
+├── admin-ui/                 ← Next.js Dashboard (ECS 이미지)
 │   ├── Dockerfile
 │   └── src/ …
 └── scripts/
@@ -99,9 +100,9 @@ awsome-agentcore-gateway/
 
 ---
 
-## 3. Dashboard D1 (ECS)
+## 3. Dashboard (ECS)
 
-### 3.1 UI 구성 (D1)
+### 3.1 UI 구성
 
 | 메뉴 | 경로 | 역할 |
 |------|------|------|
@@ -111,9 +112,9 @@ awsome-agentcore-gateway/
 | Limits | `/rate-limits` | 사용자별 일/월 cap 편집 |
 | Monitoring | `/monitoring` | 최근 1h 집계·Event Log (UsageTable, ~15s 폴링) |
 
-### 3.2 데이터 경로 (D1)
+### 3.2 데이터 경로
 
-본 프로젝트는 **Interceptor가 쓰는 DynamoDB가 SoT**입니다.
+본 프로젝트는 **Interceptor가 쓰는 DynamoDB가 SoT(Source of Truth)**입니다.
 
 ```text
 RESPONSE interceptor
@@ -141,6 +142,42 @@ Next.js server actions·API route가 ECS task role로 DynamoDB를 읽습니다.
 
 `installer.py`가 VPC(또는 기존 VPC 재사용) · SG · ALB · ECR · Task Definition · Service를 생성하고  
 CloudFront는 초기 MVP에서 생략할 수 있습니다(ALB HTTPS 또는 HTTP 개발용).
+
+---
+
+## 모니터링
+
+Dashboard 메뉴 **모니터링** (`/monitoring`)은 Overview(비용·예산 KPI)와 달리,  
+**실시간 요청 건강도**를 보는 화면입니다. SSE/스트림이 아니라 **UsageTable을 ~15초 간격으로 폴링**합니다.
+
+### 데이터 흐름
+
+```text
+RESPONSE interceptor
+  → UsageTable 이벤트 기록
+      (user, api_path, model, tokens, cost,
+       status_code, ok, latency_ms, …)
+  → admin-ui `/monitoring`
+      server action이 UsageTable Query/Scan 집계
+```
+
+| 구분 | Overview (`/`) | 모니터링 (`/monitoring`) |
+|------|----------------|--------------------------|
+| SoT | SpendTable (+ Usage 보조) | **UsageTable** |
+| 초점 | 월간 비용·예산·share | 최근 요청 성공/실패·지연 |
+| 갱신 | 페이지 로드 시 | **~15s 자동 새로고침** |
+
+### 화면 구성
+
+| 영역 | 집계 창 | 내용 |
+|------|---------|------|
+| Overview KPI | 최근 **1시간** | 요청 수, 성공률, 평균/P95 latency, 활성 모델 수 |
+| Model health | 최근 1시간 | 모델별 요청·평균 latency·에러 |
+| Top users | 최근 1시간 | 사용량 상위 사용자 |
+| Event Log | 최근 **24시간** | 요청 단위 타임라인 (status / latency / path / model) |
+
+요청·응답 Interceptor가 usage 이벤트에 `status_code` · `ok` · `latency_ms`를 남기고,  
+admin-ui는 이를 읽어 집계합니다. Body 로깅은 MVP에서 기본 비활성입니다.
 
 ---
 
@@ -178,15 +215,15 @@ REQUEST interceptor는 ≤60s 캐시 후 반영(샘플과 동일).
 
 - Inference: Gateway가 JWKS로 검증 (`discoveryUrl`, `allowedClients`).
 - Admin UI (브라우저 SSO): Cognito **Hosted UI** Authorization Code.  
-  상세 값은 [Dashboard 설정](#dashboard-설정) 참고.
+상세 값은 [Dashboard 설정](#dashboard-설정) 참고.
 - 별도 API 키 발급은 없습니다. JWT만 사용합니다.
 
 ---
 
 ## Dashboard 설정
 
-현재 배포된 D1 Admin Dashboard(ECS + Cognito SSO) 설정입니다.  
-**계정 ID · Cognito client · ACM ARN · ALB/CloudFront ID 등 실값은 gitignore된 `cheat-sheet.md` / `application/config.json` 을 보세요.**
+현재 배포된 Admin Dashboard(ECS + Cognito SSO) 설정입니다.  
+**계정 ID · Cognito client · ACM ARN · ALB/CloudFront ID 등 실값은 gitignore된** `cheat-sheet.md` **/** `application/config.json` **을 보세요.**
 
 ### URL
 
@@ -282,13 +319,13 @@ python3 installer.py
 
 ### 설치 단계 (요약)
 
-1. IAM — Gateway 실행 롤, Interceptor 롤, ECS task/execution 롤  
-2. DynamoDB — Spend / RequestContext / Usage  
-3. Lambda — `interceptors/*.py` 패키징·배포, (옵션) provisioned concurrency  
-4. AgentCore Gateway — CUSTOM_JWT, Inference Target(`bedrock-runtime` 등), interceptor attach  
-5. ECR + Docker build/push — `admin-ui/`  
-6. ECS — Cluster, Task Definition, Fargate Service, ALB Target Group  
-7. `application/config.json` 기록  
+1. IAM — Gateway 실행 롤, Interceptor 롤, ECS task/execution 롤
+2. DynamoDB — Spend / RequestContext / Usage
+3. Lambda — `interceptors/*.py` 패키징·배포, (옵션) provisioned concurrency
+4. AgentCore Gateway — CUSTOM_JWT, Inference Target(`bedrock-runtime` 등), interceptor attach
+5. ECR + Docker build/push — `admin-ui/`
+6. ECS — Cluster, Task Definition, Fargate Service, ALB Target Group
+7. `application/config.json` 기록
 
 ```json
 {
@@ -354,7 +391,7 @@ python3 add_user.py user@example.com --password 'YourPass_1234!'
 
 ### 1-b) 모델 alias 등록 (`add_model.py`)
 
-D1 SoT는 DynamoDB `models_table`(`agentcore-llm-gateway-models`)입니다.  
+Models SoT는 DynamoDB `models_table`(`agentcore-llm-gateway-models`)입니다.  
 installer가 `interceptors/default_models.json`을 시드하고, 추가 모델은 CLI로 등록합니다.
 
 ```bash
@@ -390,7 +427,6 @@ curl -sS -H "Authorization: Bearer <access_token>" \
 **중요:** 셸에서 `export ANTHROPIC_BASE_URL=...` 만 하면 **안 됩니다.**  
 Claude Code 는 `~/.claude/settings.json` 의 `env` / `apiKeyHelper` 가 우선합니다.
 
-이 프로젝트에는 `.claude/settings.local.json` 을 두었습니다.  
 세션을 **재시작**한 뒤 이 폴더에서 Claude Code 를 실행하세요.
 
 또는 글로벌 `~/.claude/settings.json` 을 아래처럼 바꿉니다.
@@ -406,7 +442,7 @@ Claude Code 는 `~/.claude/settings.json` 의 `env` / `apiKeyHelper` 가 우선�
 }
 ```
 
-셸에서도 맞춰 두려면 (실값은 `cheat-sheet.md`):
+셸에서도 맞춰 두려면:
 
 ```bash
 unset ANTHROPIC_AUTH_TOKEN
@@ -420,9 +456,8 @@ export ANTHROPIC_BASE_URL="https://agentcore-llm.my-agentic-ai.click"
 
 ### 4) Admin UI (브라우저)
 
-1. https://agentcore-admin.my-agentic-ai.click/api/auth/login  
-2. Cognito **이메일/비밀번호** 로그인  
-
+1. https://agentcore-admin.my-agentic-ai.click/api/auth/login
+2. Cognito **이메일/비밀번호** 로그인
 3. `add_user.py` 로 만든 계정 사용
 
 ### 5) OpenAI / Codex
@@ -485,8 +520,8 @@ Cognito App Client의 토큰 수명이 유효시간입니다.
 
 | 단계 | 내용 | 상태 |
 |------|------|------|
-| 0 | prestudy · D1 채택 · B 직결 | 완료 |
-| 1 | admin-ui 이식 · D1 네비 슬림화 | 완료 |
+| 0 | prestudy · Dashboard 채택 · B 직결 | 완료 |
+| 1 | admin-ui 이식 · Dashboard 네비 슬림화 | 완료 |
 | 2 | interceptors 소스 적재 (샘플 기반) | 완료 |
 | 3 | `installer.py` — DDB · Lambda · Gateway · ECS | 완료 |
 | 4 | admin-ui → DDB 데이터 계층 (`lib/ddb`, `lib/ledger`, actions) | 완료 |
@@ -513,4 +548,4 @@ ECS와 동일하게 `output: 'standalone'` Docker 빌드를 사용합니다.
 
 ## 10. 한 줄 요약
 
-**AgentCore Gateway가 LLM 프록시**, **Interceptor+DDB가 사용자별 limiting·원장**, **ECS의 슬림 admin-ui가 D1 대시보드**이며, 전부 **`installer.py` → `application/config.json`** 으로 설치합니다.
+**AgentCore Gateway가 LLM 프록시**, **Interceptor+DDB가 사용자별 limiting·원장**, **ECS의 슬림 admin-ui가 Dashboard**이며, 전부 `installer.py` **→** `application/config.json` 으로 설치합니다.

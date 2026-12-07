@@ -24,7 +24,11 @@ import { ThemeProvider } from '@/components/common/ThemeProvider';
 
 export const metadata: Metadata = {
   title: 'AgentCore LLM Gateway Admin',
-  description: 'AgentCore Gateway D1 사용량 대시보드 — 사용자별 토큰·비용·API path 집계',
+  description: 'AgentCore Gateway 사용량 대시보드 — 사용자별 토큰·비용·API path 집계',
+  icons: {
+    icon: [{ url: '/favicon.svg', type: 'image/svg+xml' }],
+    apple: [{ url: '/apple-icon.svg', type: 'image/svg+xml' }],
+  },
 };
 
 export default async function RootLayout({
