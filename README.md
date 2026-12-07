@@ -4,14 +4,11 @@
 
 저장소명: `awsome-agentcore-gateway`  
 GitHub: https://github.com/kyopark2014/awsome-agentcore-gateway  
-(이전 로컬/원격명 `awsome-with-agentcore-gateway` 는 폐기 · 사용하지 않음)
 
 참고:
 
 - 사전 검토: [`prestudy.md`](./prestudy.md)
 - Interceptor / DDB 예제: [aws-samples/sample-agentcore-gateway-usage-interceptor](https://github.com/aws-samples/sample-agentcore-gateway-usage-interceptor)
-- Dashboard UI: `admin-ui` (Overview / Users / Models / Limits / **Monitoring**)
-- **SoT** = Source of Truth (진실의 원천 · 권위 있는 데이터/설정 원본)
 
 ---
 
@@ -109,13 +106,13 @@ Client SDK  ──JWT──►  Gateway /inference/{path}
 
 | 방식 | 언제 쓰나 | 요지 |
 |------|-----------|------|
-| **Connector** | 빌트인 제공자 (`bedrock-*` / `openai` / `anthropic`) | `connectorId`만 지정. 경로·모델 discovery·ID 변환은 빌트인 |
+| **Connector** | 빌트인 제공자 (`bedrock-`* / `openai` / `anthropic`) | `connectorId`만 지정. 경로·모델 discovery·ID 변환은 빌트인 |
 | **Provider** | Gemini 등 **connector 없는** OpenAI/Anthropic 호환 HTTPS | `endpoint` + `operations` (+ optional `providerPath` / `modelMapping`) |
 
 **본 프로젝트(현재 배포)는 Connector를 사용합니다.**  
 `installer.py`가 target `bedrock`을 만들고, 라이브 Gateway도 `targetType=CONNECTOR` · `connectorId=bedrock-runtime` · outbound `GATEWAY_IAM_ROLE`입니다.
 
-**Connector `connectorId` (빌트인만)**
+**Connector** `connectorId` **(빌트인만)**
 
 | ID | 용도 |
 |----|------|
@@ -176,7 +173,7 @@ Gateway 쪽 path는 `/v1/chat/completions`로 두고, 업스트림 실제 path�
 - Provider의 `operations.models`로 허용 모델을 타깃 단에서 제한할 수 있음 (Connector는 카탈로그 전체)
 - `modelMapping.providerPrefix.strip` 를 켜면 short model ID도 받을 수 있음 (Bedrock형 `anthropic.…` prefix용)
 
-정리: **Bedrock 네이티브 경로는 지금처럼 Connector(`bedrock-runtime`)**, **Gemini 등 미지원 제공자는 Provider**를 추가 타깃으로 붙입니다.
+정리: **Bedrock 네이티브 경로는 지금처럼 Connector(**`bedrock-runtime`**)**, **Gemini 등 미지원 제공자는 Provider**를 추가 타깃으로 붙입니다.
 
 ### Model 기반 라우팅
 
@@ -231,7 +228,7 @@ Gateway는 클라이언트 dialect와 target dialect가 다르면 번역하고, 
 | 달러 예산 | 사용자·그룹·역할별 일·주·월 상한 | 플랫폼 미지원 → 본 프로젝트는 **DDB Interceptor**로 보완 |
 | 상태 | Gated Preview (문서·가격 유동) | GA (inference target 포함) |
 
-Inference target의 `provider.endpoint`는 임의 HTTPS도 가리킬 수 있어, 이론상 Bedrock Gateway OpenAI 호환 endpoint를 뒤에 두는 **조합**도 가능합니다. 다만 운영 검증·PM 확인 전제이며, 본 저장소 기본 구성은 **AgentCore Gateway `/inference` + Interceptor + Dashboard**입니다.
+Inference target의 `provider.endpoint`는 임의 HTTPS도 가리킬 수 있어, 이론상 Bedrock Gateway OpenAI 호환 endpoint를 뒤에 두는 **조합**도 가능합니다. 다만 운영 검증·PM 확인 전제이며, 본 저장소 기본 구성은 **AgentCore Gateway** `/inference` **+ Interceptor + Dashboard**입니다.
 
 ---
 
@@ -575,10 +572,12 @@ export function parseSpendItem(item: DdbItem): SpendRow | null {
 ### OIDC로 연동 (예: Microsoft Entra ID, Okta)
 
 1. IdP에 앱을 등록하고 **Client ID / Client Secret**, issuer(`https://…/v2.0`), 필요 시 discovery URL을 확보합니다.
-2. Cognito User Pool → **Social and custom providers** → **OpenID Connect** IdP 추가  
+2. Cognito User Pool → **Social and custom providers** → **OpenID Connect** IdP 추가
+
    (`provider_type = OIDC`, `oidc_issuer`, `client_id`, `client_secret`, `authorize_scopes`에 `openid` 포함).
 3. **Attribute mapping**: IdP `email` → Cognito `email`(필수), `sub`/`oid` → username 규칙, 그룹 claim은 필요 시 custom attribute.
-4. IdP의 redirect / callback에 Cognito 응답 URL을 등록합니다.  
+4. IdP의 redirect / callback에 Cognito 응답 URL을 등록합니다.
+
    `https://{cognito-domain}/oauth2/idpresponse`
 5. App client의 **Supported identity providers**에 `COGNITO` + 해당 IdP 이름을 포함합니다.
 6. Hosted UI authorize 시 `identity_provider=<IdPName>` 으로 IdP를 고정하거나, 로그인 화면에서 IdP 버튼을 노출합니다.
@@ -701,32 +700,31 @@ SKIP_DOCKER=1 python3 installer.py
 
 아래와 같이 대시보드, 사용자, 모델 관리, Rate Limits, 모니터링으로 구성됩니다.
 
-<img width="256" height="273" alt="image" src="https://github.com/user-attachments/assets/b18a9235-f2a3-4fa7-8524-dc2c4fc2df59" />
+![image](https://github.com/user-attachments/assets/b18a9235-f2a3-4fa7-8524-dc2c4fc2df59)
 
 대시보드에서는 이번달 사용량, 예산 사용률, 평균비용, 요청수, 토큰수, 활성 사용자에 대한 정보를 확인할 수 있습니다. 또 모델별 점유율도 확인이 가능합니다.
 
-<img width="911" height="728" alt="image" src="https://github.com/user-attachments/assets/4a18ecc9-0657-418d-8375-dd604c072741" />
+![image](https://github.com/user-attachments/assets/4a18ecc9-0657-418d-8375-dd604c072741)
 
 Top user와 모델 제공자에 대한 정보도 확인이 가능합니다.
 
-<img width="903" height="556" alt="image" src="https://github.com/user-attachments/assets/a5a27019-8d3c-48bd-b152-1eb9a2d2cf6c" />
+![image](https://github.com/user-attachments/assets/a5a27019-8d3c-48bd-b152-1eb9a2d2cf6c)
 
 **Users**에서는 사용자별 현황을 확인합니다.
 
-<img width="927" height="252" alt="image" src="https://github.com/user-attachments/assets/35262186-43ee-4f68-8fb2-9062c4d1f4c4" />
+![image](https://github.com/user-attachments/assets/35262186-43ee-4f68-8fb2-9062c4d1f4c4)
 
 모델 관리에서는 모델 현황을 확인하고 추가할 수 있습니다.
 
-<img width="916" height="494" alt="image" src="https://github.com/user-attachments/assets/16e9c2e3-10b3-4e36-a776-7cecb96a8f01" />
+![image](https://github.com/user-attachments/assets/16e9c2e3-10b3-4e36-a776-7cecb96a8f01)
 
 **Limits**에서 전체 예산과 사용량을 확인할 수 있고 사용자별로 daily, monthly를 설정할 수 있습니다.
 
-<img width="926" height="608" alt="image" src="https://github.com/user-attachments/assets/4d709c27-c7bb-4776-8cc2-c2344f92101e" />
+![image](https://github.com/user-attachments/assets/4d709c27-c7bb-4776-8cc2-c2344f92101e)
 
 모니터링에서는 최근 1시간 또는 24시간에 대한 모델 현황을 확인합니다.
 
-<img width="918" height="710" alt="image" src="https://github.com/user-attachments/assets/21c52998-1e10-431a-81b4-02a771fcbc22" />
-
+![image](https://github.com/user-attachments/assets/21c52998-1e10-431a-81b4-02a771fcbc22)
 
 ---
 
