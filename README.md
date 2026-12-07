@@ -72,7 +72,8 @@ claude-code / codex / cowork 같은 client 태그는 사용하지 않습니다.
 
 ```text
 awsome-with-agentcore-gateway/
-├── README.md                 ← 구현 설명 (본 문서)
+├── README.md                 ← 구현 설명 (본 문서, 민감값 마스킹)
+├── cheat-sheet.md             ← 로컬 전용 실서버 치트시트 (.gitignore)
 ├── prestudy.md               ← 방안 A/B/C · Dashboard 옵션 검토
 ├── installer.py              ← boto3 인프라 설치 (Gateway·DDB·Lambda·ECS)
 ├── uninstaller.py            ← 리소스 정리
@@ -80,7 +81,7 @@ awsome-with-agentcore-gateway/
 ├── add_model.py              ← DynamoDB Models alias 등록/조회/활성
 ├── requirements.txt
 ├── application/
-│   └── config.json           ← installer가 기록 (gateway URL, 테이블, ECS URL …)
+│   └── config.json           ← installer가 기록 (gitignore · 실값 SoT)
 ├── interceptors/             ← AgentCore Gateway REQUEST/RESPONSE Lambda 소스
 │   ├── request_interceptor.py
 │   ├── response_interceptor.py
@@ -188,7 +189,8 @@ REQUEST interceptor는 ≤60s 캐시 후 반영(샘플과 동일).
 
 ## Dashboard 설정
 
-현재 배포된 D1 Admin Dashboard(ECS + Cognito SSO) 설정입니다.
+현재 배포된 D1 Admin Dashboard(ECS + Cognito SSO) 설정입니다.  
+**계정 ID · Cognito client · ACM ARN · ALB/CloudFront ID 등 실값은 gitignore된 `cheat-sheet.md` / `application/config.json` 을 보세요.**
 
 ### URL
 
@@ -197,7 +199,7 @@ REQUEST interceptor는 ≤60s 캐시 후 반영(샘플과 동일).
 | Dashboard | https://agentcore-admin.my-agentic-ai.click |
 | 로그인 | https://agentcore-admin.my-agentic-ai.click/api/auth/login |
 | Health | https://agentcore-admin.my-agentic-ai.click/api/health |
-| ALB (원본) | `alb-agentcore-llm-gateway-1444933889.us-west-2.elb.amazonaws.com` |
+| ALB (원본) | `alb-agentcore-llm-gateway-*********.us-west-2.elb.amazonaws.com` |
 
 HTTP(`:80`)는 HTTPS(`:443`)로 301 리다이렉트됩니다.
 
@@ -207,20 +209,20 @@ HTTP(`:80`)는 HTTPS(`:443`)로 301 리다이렉트됩니다.
 |------|-----|
 | Admin 도메인 | `agentcore-admin.my-agentic-ai.click` |
 | Inference 도메인 | `agentcore-llm.my-agentic-ai.click` |
-| ACM Admin (us-west-2) | `arn:aws:acm:us-west-2:262976740991:certificate/45178eff-a454-4f04-ae79-c5447ade2635` |
-| ACM Inference (us-east-1 / CloudFront) | `arn:aws:acm:us-east-1:262976740991:certificate/805dbfa5-96c6-4fc9-8e55-93a01bda9646` |
-| DNS | stock 계정 Route53 `my-agentic-ai.click` (`Z04327013V8HP1JSXPGNM`) |
+| ACM Admin (us-west-2) | `arn:aws:acm:us-west-2:************:certificate/********-****-****-****-************` |
+| ACM Inference (us-east-1 / CloudFront) | `arn:aws:acm:us-east-1:************:certificate/********-****-****-****-************` |
+| DNS | Route53 `my-agentic-ai.click` (`Z***************`) |
 | Admin | A/AAAA alias → ALB |
-| Inference | A/AAAA alias → CloudFront `EV8SGO813KTH2` (`duqtu1vh6mgh4.cloudfront.net`) |
+| Inference | A/AAAA alias → CloudFront `E***********` (`******.cloudfront.net`) |
 | ALB listener | HTTPS:443 (forward) · HTTP:80 → HTTPS redirect |
 
 ### Cognito SSO
 
 | 항목 | 값 |
 |------|-----|
-| User Pool | `ap-northeast-2_hFimiyp7i` (`llm-gateway-prod-userpool`) |
-| App Client | `26snimoh54ve90aca19l0s51qd` (AgentCore 전용, Entra 없음) |
-| Hosted UI domain | `llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com` |
+| User Pool | `ap-northeast-2_********` (`llm-gateway-prod-userpool`) |
+| App Client | `**************************` (AgentCore 전용, Entra 없음) |
+| Hosted UI domain | `llm-gateway-prod-vanilla-auth-************.auth.ap-northeast-2.amazoncognito.com` |
 | Authorize | `…/oauth2/authorize` |
 | Token | `…/oauth2/token` |
 | Logout | `…/logout` |
@@ -245,17 +247,19 @@ D1에는 Aurora admin-api가 없습니다. `ADMIN_API_URL=disabled` 이고, 역�
 
 ### installer 재배포 env
 
+실값은 `cheat-sheet.md` 또는 `application/config.json` 에서 복사하세요.
+
 ```bash
 export AWS_REGION=us-west-2
-export OIDC_CLIENT_ID="26snimoh54ve90aca19l0s51qd"
+export OIDC_CLIENT_ID="<admin_ui_app_client_id>"
 export OIDC_IDENTITY_PROVIDER="COGNITO"
-export OIDC_AUTHORIZE_URL="https://llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com/oauth2/authorize"
-export OIDC_TOKEN_URL="https://llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com/oauth2/token"
-export OIDC_LOGOUT_URL="https://llm-gateway-prod-vanilla-auth-262976740991.auth.ap-northeast-2.amazoncognito.com/logout"
-export COGNITO_USER_POOL_ID="ap-northeast-2_hFimiyp7i"
+export OIDC_AUTHORIZE_URL="https://<cognito_hosted_ui_domain>/oauth2/authorize"
+export OIDC_TOKEN_URL="https://<cognito_hosted_ui_domain>/oauth2/token"
+export OIDC_LOGOUT_URL="https://<cognito_hosted_ui_domain>/logout"
+export COGNITO_USER_POOL_ID="<region>_<pool_id>"
 export COGNITO_REGION="ap-northeast-2"
 export ADMIN_UI_PUBLIC_URL="https://agentcore-admin.my-agentic-ai.click"
-export ACM_CERTIFICATE_ARN="arn:aws:acm:us-west-2:262976740991:certificate/45178eff-a454-4f04-ae79-c5447ade2635"
+export ACM_CERTIFICATE_ARN="arn:aws:acm:us-west-2:<account_id>:certificate/<uuid>"
 export ADMIN_API_URL=disabled
 export DEV_LOGIN_ENABLED=false
 
@@ -294,17 +298,17 @@ python3 installer.py
 {
   "project_name": "agentcore-llm-gateway",
   "region": "us-west-2",
-  "gateway_id": "...",
-  "gateway_url": "https://....gateway.bedrock-agentcore....amazonaws.com",
-  "inference_base_url": "https://.../inference",
+  "gateway_id": "<gateway_id>",
+  "gateway_url": "https://<gateway_id>.gateway.bedrock-agentcore.<region>.amazonaws.com",
+  "inference_base_url": "https://…/inference",
   "spend_table": "agentcore-llm-gateway-user-spend",
   "context_table": "agentcore-llm-gateway-request-context",
   "usage_table": "agentcore-llm-gateway-usage",
-  "ecs_cluster": "...",
-  "ecs_service": "...",
+  "ecs_cluster": "…",
+  "ecs_service": "…",
   "admin_url": "https://agentcore-admin.my-agentic-ai.click",
-  "acm_certificate_arn": "arn:aws:acm:us-west-2:262976740991:certificate/…",
-  "ecr_repository": "..."
+  "acm_certificate_arn": "arn:aws:acm:us-west-2:<account_id>:certificate/<uuid>",
+  "ecr_repository": "…"
 }
 ```
 
@@ -331,7 +335,7 @@ AgentCore LLM 은 **Cognito JWT Bearer** 로 접속합니다.
 | Admin Dashboard | https://agentcore-admin.my-agentic-ai.click |
 | Admin 로그인 | https://agentcore-admin.my-agentic-ai.click/api/auth/login |
 | 모델 관리 | https://agentcore-admin.my-agentic-ai.click/models |
-| Gateway 원본 (직접) | `https://llm-inference-xwebd0seek.gateway.bedrock-agentcore.us-west-2.amazonaws.com/inference` |
+| Gateway 원본 (직접) | `https://<gateway_id>.gateway.bedrock-agentcore.us-west-2.amazonaws.com/inference` |
 
 커스텀 도메인은 CloudFront → Gateway `/inference` 프록시입니다.  
 앱/Claude에는 **짧은 URL** (`agentcore-llm.my-agentic-ai.click`) 을 쓰세요.
@@ -398,21 +402,21 @@ Claude Code 는 `~/.claude/settings.json` 의 `env` / `apiKeyHelper` 가 우선�
 
 ```json
 {
-  "apiKeyHelper": "/Users/ksdyb/Documents/src/awsome-with-agentcore-gateway/auth-helper/oidc-token.py",
+  "apiKeyHelper": "<repo>/auth-helper/oidc-token.py",
   "env": {
     "ANTHROPIC_BASE_URL": "https://agentcore-llm.my-agentic-ai.click",
-    "AGENTCORE_OIDC_DISCOVERY_URL": "https://cognito-idp.ap-northeast-2.amazonaws.com/ap-northeast-2_hFimiyp7i/.well-known/openid-configuration",
-    "AGENTCORE_OIDC_CLIENT_ID": "2dc9a3msun5e4o7ci7052k1osq"
+    "AGENTCORE_OIDC_DISCOVERY_URL": "https://cognito-idp.ap-northeast-2.amazonaws.com/<user_pool_id>/.well-known/openid-configuration",
+    "AGENTCORE_OIDC_CLIENT_ID": "<cli_public_client_id>"
   }
 }
 ```
 
-셸에서도 맞춰 두려면:
+셸에서도 맞춰 두려면 (실값은 `cheat-sheet.md`):
 
 ```bash
 unset ANTHROPIC_AUTH_TOKEN VIRTUAL_KEY
-export AGENTCORE_OIDC_DISCOVERY_URL="https://cognito-idp.ap-northeast-2.amazonaws.com/ap-northeast-2_hFimiyp7i/.well-known/openid-configuration"
-export AGENTCORE_OIDC_CLIENT_ID="2dc9a3msun5e4o7ci7052k1osq"
+export AGENTCORE_OIDC_DISCOVERY_URL="https://cognito-idp.ap-northeast-2.amazonaws.com/<user_pool_id>/.well-known/openid-configuration"
+export AGENTCORE_OIDC_CLIENT_ID="<cli_public_client_id>"
 export ANTHROPIC_BASE_URL="https://agentcore-llm.my-agentic-ai.click"
 ```
 

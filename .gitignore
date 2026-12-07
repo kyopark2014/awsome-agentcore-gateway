@@ -12,3 +12,8 @@ admin-ui/tsconfig.tsbuildinfo
 .env
 .env.*
 !.env.example
+
+# Local secrets / server cheat sheet (do not push)
+cheat-sheet.md
+.agentcore-access-token
+*.access-token
