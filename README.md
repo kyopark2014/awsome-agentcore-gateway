@@ -302,6 +302,37 @@ SKIP_DOCKER=1 python3 installer.py
 
 결과는 `application/config.json`의 `admin_url` / `oidc_*` / `acm_certificate_arn` 에 기록됩니다.
 
+### 구현된 Dashboard
+
+아래와 같이 대시보드, 사용자, 모델 관리, Rate Limits, 모니터링으로 구성됩니다.
+
+<img width="256" height="273" alt="image" src="https://github.com/user-attachments/assets/b18a9235-f2a3-4fa7-8524-dc2c4fc2df59" />
+
+대시보드에서는 이번달 사용량, 예산 사용률, 평균비용, 요청수, 토큰수, 활성 사용자에 대한 정보를 확인할 수 있습니다. 또 모델별 점유율도 확인이 가능합니다.
+
+<img width="911" height="728" alt="image" src="https://github.com/user-attachments/assets/4a18ecc9-0657-418d-8375-dd604c072741" />
+
+Top user와 모델 제공자에 대한 정보도 확인이 가능합니다.
+
+<img width="903" height="556" alt="image" src="https://github.com/user-attachments/assets/a5a27019-8d3c-48bd-b152-1eb9a2d2cf6c" />
+
+**Users**에서는 사용자별 현황을 확인합니다.
+
+<img width="927" height="252" alt="image" src="https://github.com/user-attachments/assets/35262186-43ee-4f68-8fb2-9062c4d1f4c4" />
+
+모델 관리에서는 모델 현황을 확인하고 추가할 수 있습니다.
+
+<img width="916" height="494" alt="image" src="https://github.com/user-attachments/assets/16e9c2e3-10b3-4e36-a776-7cecb96a8f01" />
+
+**Limits**에서 전체 예산과 사용량을 확인할 수 있고 사용자별로 daily, monthly를 설정할 수 있습니다.
+
+<img width="926" height="608" alt="image" src="https://github.com/user-attachments/assets/4d709c27-c7bb-4776-8cc2-c2344f92101e" />
+
+모니터링에서는 최근 1시간 또는 24시간에 대한 모델 현황을 확인합니다.
+
+<img width="918" height="710" alt="image" src="https://github.com/user-attachments/assets/21c52998-1e10-431a-81b4-02a771fcbc22" />
+
+
 ---
 
 ## 6. 설치 (`installer.py`)
