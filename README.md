@@ -14,24 +14,65 @@ GitHub: https://github.com/kyopark2014/awsome-agentcore-gateway
 
 ## 1. 아키텍처
 
-```text
-Client (Claude Code / Codex / OpenAI SDK …)
-   │  Authorization: Bearer <OIDC JWT>   ← 기존 발급 flow 유지, Identity 캐시
-   ▼
-AgentCore Gateway   https://{id}.gateway.bedrock-agentcore.{region}.amazonaws.com/inference/{path}
-   ├─ CUSTOM_JWT inbound
-   ├─ REQUEST interceptor  → DDB spend/cap 조회 → over-limit 시 403/429
-   ├─ Inference Target     → bedrock-runtime / bedrock-mantle / openai / anthropic
-   └─ RESPONSE interceptor → usage 파싱 → DDB 원장 ADD + CloudWatch EMF
-                              차원: user × api_path × model
+클라이언트 SDK는 Cognito(OIDC) JWT로 **AgentCore Gateway** `/inference`에 접속합니다. Gateway는 **CUSTOM_JWT**로 인바운드를 검증하고, **REQUEST/RESPONSE Interceptor(Lambda)** 가 DynamoDB 예산·원장을 집행한 뒤 **Inference Target**(현재 `bedrock-runtime` connector)으로 모델을 호출합니다. 관리자는 ALB → ECS Fargate(`admin-ui`)에서 동일 DDB SoT를 조회합니다.
 
-Admin (Browser)
-   │  OIDC
-   ▼
-ALB → ECS Fargate (admin-ui Next.js :3000)
-   │  IAM task role
-   ▼
-DynamoDB (SpendTable / RequestContext / Usage events)
+```mermaid
+flowchart TB
+  subgraph Clients["Clients"]
+    SDK["Claude Code / Codex / OpenAI SDK / Anthropic SDK"]
+  end
+
+  subgraph Auth["Identity"]
+    COG["Cognito User Pool OIDC JWT"]
+  end
+
+  subgraph GW["AgentCore Gateway /inference"]
+    JWT["CUSTOM_JWT inbound"]
+    REQ["REQUEST interceptor Lambda"]
+    INF["Inference Target connector bedrock-runtime"]
+    RES["RESPONSE interceptor Lambda"]
+  end
+
+  subgraph LLM["Model providers"]
+    BR["Amazon Bedrock Runtime InvokeModel"]
+    EXT["Optional Provider targets openai / anthropic / Gemini …"]
+  end
+
+  subgraph Data["DynamoDB SoT"]
+    SPEND["SpendTable caps and spend"]
+    CTX["RequestContext stash"]
+    USAGE["Usage events Monitoring"]
+  end
+
+  subgraph Ops["Observability"]
+    CW["CloudWatch EMF user x api_path x model"]
+  end
+
+  subgraph Admin["Admin Dashboard"]
+    BRW["Browser OIDC"]
+    ALB["ALB"]
+    ECS["ECS Fargate admin-ui Next.js"]
+  end
+
+  SDK -->|"Bearer JWT"| JWT
+  COG -.->|"issue / JWKS"| JWT
+  JWT --> REQ
+  REQ -->|"spend / cap lookup"| SPEND
+  REQ -->|"stash"| CTX
+  REQ -->|"over-limit 403/429"| SDK
+  REQ --> INF
+  INF --> BR
+  INF -.-> EXT
+  INF --> RES
+  RES --> CTX
+  RES -->|"ADD ledger"| SPEND
+  RES --> USAGE
+  RES --> CW
+  RES --> SDK
+
+  BRW --> ALB --> ECS
+  ECS -->|"IAM read"| SPEND
+  ECS --> USAGE
 ```
 
 | 구분 | 담당 |
@@ -42,6 +83,55 @@ DynamoDB (SpendTable / RequestContext / Usage events)
 | 사용량 SoT (Source of Truth) | DDB ledger (Dashboard) |
 | Admin UI | ECS Fargate + ALB (`admin-ui/`) |
 | 설치 | `installer.py` → `application/config.json` |
+
+### LLM 요청 flow (Gateway `/inference`)
+
+SDK가 `base_url`을 Gateway `/inference`로 두고 `Authorization: Bearer <JWT>`와 함께 호출하면, Gateway가 JWT를 검증한 뒤 REQUEST → Inference Target → RESPONSE 순으로 처리합니다. 예산 초과·alias 거부·stash 실패는 **모델 호출 전**에 차단됩니다.
+
+```mermaid
+sequenceDiagram
+  participant SDK as Client SDK
+  participant GW as AgentCore Gateway
+  participant REQ as REQUEST interceptor
+  participant DDB as DynamoDB
+  participant INF as Inference Target
+  participant BR as Bedrock Runtime
+  participant RES as RESPONSE interceptor
+  participant CW as CloudWatch EMF
+
+  SDK->>GW: POST /inference/{path}<br/>Bearer JWT · body.model=alias
+  Note over GW: CUSTOM_JWT · JWKS 검증
+  GW->>REQ: gatewayRequest envelope
+
+  REQ->>REQ: JWT claim → user / team
+  REQ->>DDB: ModelsTable ACTIVE alias 조회
+  alt alias 없음 / inactive
+    REQ-->>SDK: 4xx model not allowed
+  else alias OK
+    REQ->>REQ: body.model → provider_model_id rewrite
+    REQ->>DDB: RequestContext stash (request_id, user, path, model)
+    REQ->>DDB: SpendTable daily/monthly spend vs cap
+    alt over budget
+      REQ-->>SDK: 403 BUDGET_EXCEEDED
+    else under cap
+      REQ-->>GW: passthrough / rewrite
+      GW->>INF: route by model (connector bedrock-runtime)
+      INF->>BR: InvokeModel / chat / messages
+      BR-->>INF: completion + usage
+      INF-->>GW: provider response
+      GW->>RES: gatewayResponse envelope
+      RES->>DDB: RequestContext get (user, path, model)
+      RES->>RES: usage 파싱 · $/1k 비용 계산
+      RES->>DDB: SpendTable ADD cost
+      RES->>DDB: UsageTable put event
+      RES->>CW: EMF user × api_path × model
+      RES-->>GW: passthrough
+      GW-->>SDK: 200 stream / JSON
+    end
+  end
+```
+
+집계 축은 `user` × `api_path` × `model`입니다. Admin Dashboard는 같은 SpendTable / UsageTable을 읽어 Overview·Limits·Monitoring에 표시합니다.
 
 ### API path 구분 (서비스명 구분 없음)
 
