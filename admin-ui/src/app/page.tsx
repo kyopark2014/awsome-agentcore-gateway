@@ -203,7 +203,7 @@ async function PathDistribution({ period }: { period: string }) {
   return (
     <section className="space-y-3">
       <h2 className="px-1 text-xs font-bold uppercase tracking-[0.12em] text-muted-foreground">
-        API path share
+        Provider share
       </h2>
       <div className="glass glass-hover rounded-apple p-5">
         <ClientShareDonutClient data={data} />

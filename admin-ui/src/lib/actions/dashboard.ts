@@ -171,23 +171,37 @@ export async function fetchModelShare(
   return { period: p, team_id: 'all', total_cost_usd, models };
 }
 
-/** Path share — surfaced through ClientShareResponse for existing donut. */
+/**
+ * Provider share — api_path dialect → Anthropic / OpenAI / Bedrock.
+ * Surfaced through ClientShareResponse for the existing donut.
+ */
 export async function fetchClientShare(period?: string): Promise<ClientShareResponse> {
   const p = period || currentCalendarMonth();
   const events = await listUsageForPeriod(p);
-  const paths = shareByKey(events, 'api_path');
-  const total_cost_usd = paths.reduce((s, x) => s + x.cost_usd, 0);
-  return {
-    period: p,
-    total_cost_usd,
-    clients: paths.map((x) => ({
-      client: x.key,
-      cost_usd: x.cost_usd,
-      share_pct: x.share_pct,
-      call_count: x.call_count,
+  const { providerFromApiPath } = await import('@/lib/utils/providerFromPath');
+
+  const map = new Map<string, { cost_usd: number; call_count: number }>();
+  let total = 0;
+  for (const e of events) {
+    const provider = providerFromApiPath(e.api_path);
+    const cur = map.get(provider) || { cost_usd: 0, call_count: 0 };
+    cur.cost_usd += e.cost_usd;
+    cur.call_count += 1;
+    total += e.cost_usd;
+    map.set(provider, cur);
+  }
+
+  const clients = Array.from(map.entries())
+    .map(([provider, v]) => ({
+      client: provider,
+      cost_usd: v.cost_usd,
+      share_pct: total > 0 ? (v.cost_usd / total) * 100 : 0,
+      call_count: v.call_count,
       web_search_count: 0,
-    })),
-  };
+    }))
+    .sort((a, b) => b.cost_usd - a.cost_usd);
+
+  return { period: p, total_cost_usd: total, clients };
 }
 
 export async function fetchTeamOptions(): Promise<TeamOption[]> {
@@ -248,12 +262,17 @@ export async function fetchTopUsers(
         tokens: 0,
       }));
   }
-  return rows.map((u) => ({
-    name: u.user_id,
-    email: u.user_id,
-    cost_usd: u.cost_usd,
-    call_count: u.call_count,
-  }));
+  const { resolveUserLabels } = await import('@/lib/cognito-directory');
+  const labels = await resolveUserLabels(rows.map((u) => u.user_id));
+  return rows.map((u) => {
+    const label = labels.get(u.user_id) || u.user_id;
+    return {
+      name: label,
+      email: label,
+      cost_usd: u.cost_usd,
+      call_count: u.call_count,
+    };
+  });
 }
 
 export async function fetchTopTeams(

@@ -29,7 +29,7 @@ export default async function UsersPage({
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Users</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            사용자별 사용량 · 일/월 cap (DynamoDB SpendTable). 팀 거버넌스는 범위 밖입니다.
+            사용자별 사용량 · 일/월 cap (DynamoDB SpendTable). Cognito email로 표시합니다.
           </p>
         </div>
         <PeriodSelector periods={periods} current={period} />

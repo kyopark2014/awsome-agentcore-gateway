@@ -44,7 +44,12 @@ export function UserSpendTable({ rows }: { rows: UserSpendView[] }) {
         <tbody>
           {rows.map((r) => (
             <tr key={r.user_id} className="border-b border-border/60 last:border-0">
-              <td className="px-4 py-3 font-mono text-xs">{r.user_id}</td>
+              <td className="px-4 py-3">
+                <div className="text-sm font-medium text-foreground">{r.display_name}</div>
+                {r.display_name !== r.user_id ? (
+                  <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">{r.user_id}</div>
+                ) : null}
+              </td>
               <td className="px-4 py-3">{fmtUsd(r.period_cost_usd)}</td>
               <td className="px-4 py-3">{r.period_requests.toLocaleString()}</td>
               <td className="px-4 py-3">{fmtTokens(r.period_tokens)}</td>

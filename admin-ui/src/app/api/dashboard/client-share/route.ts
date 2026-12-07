@@ -3,7 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchClientShare } from '@/lib/actions/dashboard';
 
-/** Returns API path share (D1) using the client-share response shape. */
+/** Returns provider share from api_path dialect (D1) using the client-share response shape. */
 export async function GET(req: NextRequest) {
   const period = req.nextUrl.searchParams.get('period') ?? undefined;
   try {

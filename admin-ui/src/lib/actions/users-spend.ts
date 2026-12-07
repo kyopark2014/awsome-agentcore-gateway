@@ -4,6 +4,7 @@
 
 import { listSpendRows, listUsageForPeriod, type SpendRow } from '@/lib/ledger';
 import { updateSpendCaps } from '@/lib/ddb';
+import { resolveUserLabels } from '@/lib/cognito-directory';
 import { currentCalendarMonth } from '@/lib/utils/period';
 import { revalidatePath } from 'next/cache';
 
@@ -11,6 +12,8 @@ export interface UserSpendView extends SpendRow {
   period_cost_usd: number;
   period_requests: number;
   period_tokens: number;
+  /** Cognito email (or username) when resolvable; else same as user_id. */
+  display_name: string;
 }
 
 export async function fetchUserSpendList(period?: string): Promise<UserSpendView[]> {
@@ -31,8 +34,7 @@ export async function fetchUserSpendList(period?: string): Promise<UserSpendView
   ]);
 
   const spendMap = new Map(spend.map((s) => [s.user_id, s]));
-  const defaults = spend[0];
-  void defaults;
+  const labels = await resolveUserLabels(userIds);
 
   return Array.from(userIds)
     .map((id) => {
@@ -50,6 +52,7 @@ export async function fetchUserSpendList(period?: string): Promise<UserSpendView
         period_cost_usd: u.cost || s.monthly_spend_usd,
         period_requests: u.requests,
         period_tokens: u.tokens,
+        display_name: labels.get(id) || id,
       };
     })
     .sort((a, b) => b.period_cost_usd - a.period_cost_usd);

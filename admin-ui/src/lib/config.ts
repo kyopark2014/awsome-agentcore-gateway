@@ -15,6 +15,9 @@ export interface AppConfig {
   project_name?: string;
   daily_budget_usd?: number;
   monthly_budget_usd?: number;
+  /** Cognito pool for resolving SpendTable USER#sub → email. */
+  cognito_user_pool_id?: string;
+  cognito_region?: string;
 }
 
 let cached: AppConfig | null = null;
@@ -35,9 +38,12 @@ export function getAppConfig(): AppConfig {
         gateway_url: parsed.gateway_url,
         inference_base_url: parsed.inference_base_url,
         project_name: parsed.project_name,
-        daily_budget_usd: parsed.daily_budget_usd ?? Number(process.env.DAILY_BUDGET_USD || 50),
+        daily_budget_usd: parsed.daily_budget_usd ?? Number(process.env.DAILY_BUDGET_USD || 500),
         monthly_budget_usd:
-          parsed.monthly_budget_usd ?? Number(process.env.MONTHLY_BUDGET_USD || 1000),
+          parsed.monthly_budget_usd ?? Number(process.env.MONTHLY_BUDGET_USD || 5000),
+        cognito_user_pool_id:
+          parsed.cognito_user_pool_id || process.env.COGNITO_USER_POOL_ID || '',
+        cognito_region: parsed.cognito_region || process.env.COGNITO_REGION || '',
       };
       return cached;
     } catch (err) {
@@ -50,8 +56,10 @@ export function getAppConfig(): AppConfig {
     spend_table: process.env.SPEND_TABLE || '',
     usage_table: process.env.USAGE_TABLE || '',
     models_table: process.env.MODELS_TABLE || '',
-    daily_budget_usd: Number(process.env.DAILY_BUDGET_USD || 50),
-    monthly_budget_usd: Number(process.env.MONTHLY_BUDGET_USD || 1000),
+    daily_budget_usd: Number(process.env.DAILY_BUDGET_USD || 500),
+    monthly_budget_usd: Number(process.env.MONTHLY_BUDGET_USD || 5000),
+    cognito_user_pool_id: process.env.COGNITO_USER_POOL_ID || '',
+    cognito_region: process.env.COGNITO_REGION || '',
   };
   return cached;
 }

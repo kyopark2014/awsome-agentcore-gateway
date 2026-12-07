@@ -37,8 +37,8 @@ region = (
     or "us-west-2"
 )
 GATEWAY_NAME = os.environ.get("GATEWAY_NAME", "llm-inference")
-DAILY_BUDGET_USD = float(os.environ.get("DAILY_BUDGET_USD", "50"))
-MONTHLY_BUDGET_USD = float(os.environ.get("MONTHLY_BUDGET_USD", "1000"))
+DAILY_BUDGET_USD = float(os.environ.get("DAILY_BUDGET_USD", "500"))
+MONTHLY_BUDGET_USD = float(os.environ.get("MONTHLY_BUDGET_USD", "5000"))
 USER_CLAIM = os.environ.get("USER_CLAIM", "sub")
 ENFORCE_BUDGET = os.environ.get("ENFORCE_BUDGET", "true")
 OIDC_DISCOVERY_URL = os.environ.get("OIDC_DISCOVERY_URL", "").strip()
@@ -338,25 +338,43 @@ def create_ecs_roles(table_arns: list[str]) -> dict[str, str]:
     except ClientError:
         pass
 
+    statements: list[dict] = [
+        {
+            "Sid": "ReadSpendLedger",
+            "Effect": "Allow",
+            "Action": [
+                "dynamodb:GetItem",
+                "dynamodb:Query",
+                "dynamodb:Scan",
+                "dynamodb:UpdateItem",
+                "dynamodb:PutItem",
+            ],
+            "Resource": table_arns,
+        }
+    ]
+    # Users page resolves SpendTable USER#<sub> → Cognito email.
+    if COGNITO_USER_POOL_ID:
+        cognito_region = COGNITO_REGION or "ap-northeast-2"
+        statements.append(
+            {
+                "Sid": "ResolveCognitoEmails",
+                "Effect": "Allow",
+                "Action": [
+                    "cognito-idp:ListUsers",
+                    "cognito-idp:AdminGetUser",
+                ],
+                "Resource": (
+                    f"arn:aws:cognito-idp:{cognito_region}:{account_id}"
+                    f":userpool/{COGNITO_USER_POOL_ID}"
+                ),
+            }
+        )
     _put_role_policy(
         task_name,
         f"{project_name}-ecs-ddb",
         {
             "Version": "2012-10-17",
-            "Statement": [
-                {
-                    "Sid": "ReadSpendLedger",
-                    "Effect": "Allow",
-                    "Action": [
-                        "dynamodb:GetItem",
-                        "dynamodb:Query",
-                        "dynamodb:Scan",
-                        "dynamodb:UpdateItem",
-                        "dynamodb:PutItem",
-                    ],
-                    "Resource": table_arns,
-                }
-            ],
+            "Statement": statements,
         },
     )
     return {"task_role_arn": task_arn, "execution_role_arn": exec_arn}
@@ -1285,6 +1303,8 @@ def deploy_ecs_admin_ui(
         ),
         "region": region,
         "project_name": project_name,
+        "cognito_user_pool_id": COGNITO_USER_POOL_ID,
+        "cognito_region": COGNITO_REGION or "ap-northeast-2",
     }
 
     # Prefer the public HTTPS hostname for Cognito SSO; fall back to ALB HTTP DNS.
@@ -1350,6 +1370,8 @@ def deploy_ecs_admin_ui(
         "OIDC_IDENTITY_PROVIDER": OIDC_IDENTITY_PROVIDER,
         "ADMIN_GROUPS": ADMIN_GROUPS,
         "ADMIN_EMAILS": ADMIN_EMAILS,
+        "COGNITO_USER_POOL_ID": COGNITO_USER_POOL_ID,
+        "COGNITO_REGION": COGNITO_REGION or "ap-northeast-2",
     }
     for k, v in optional_env.items():
         if v:

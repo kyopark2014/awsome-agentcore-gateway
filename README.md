@@ -11,7 +11,7 @@
 
 - 사전 검토: [`prestudy.md`](./prestudy.md)
 - Interceptor / DDB 원장: [aws-samples/sample-agentcore-gateway-usage-interceptor](https://github.com/aws-samples/sample-agentcore-gateway-usage-interceptor)
-- Dashboard UI: `awsome-gw-federated-with-entra-id/admin-ui` (D1으로 슬림화)
+- Dashboard UI: `admin-ui/` (D1 — Overview / Users / Models / Limits)
 - 설치 스크립트 스타일: `claude-managed-agent/installer.py` (+ ECS는 `strands-work` 패턴)
 
 ---
@@ -57,14 +57,15 @@ DynamoDB (SpendTable / RequestContext / Usage events)
 | `/inference/model/{model}/invoke` | Bedrock InvokeModel |
 
 대시보드·원장 집계 축: **`user` × `api_path` × `model`**.  
+Overview **Provider share** 는 `api_path` 방언으로 제공사를 묶습니다  
+(`/v1/messages`→Anthropic, `/v1/responses`·`/v1/chat/completions`→OpenAI, `/model/…/invoke`→Bedrock).  
 claude-code / codex / cowork 같은 client 태그는 사용하지 않습니다.
 
 ### 범위 밖
 
 - 팀별 거버넌스 / 팀 예산 배분
-- Virtual Key(`vk-…`) 교환 (Gateway가 JWT를 직접 검증)
-- awsome gateway-proxy LLM 프록시 유지
-- BI 챗 / 모델 CRUD / Apps 정책 UI
+- 별도 API 키 발급·교환 레이어 (Gateway가 JWT를 직접 검증)
+- BI 챗 / Apps 정책 UI
 
 ---
 
@@ -100,22 +101,17 @@ awsome-with-agentcore-gateway/
 
 ## 3. Dashboard D1 (ECS)
 
-### 3.1 UI 출처·슬림화
-
-`awsome-gw-federated-with-entra-id/admin-ui`를 가져왔고, D1에 맞게 네비를 줄였습니다.
+### 3.1 UI 구성 (D1)
 
 | 메뉴 | 경로 | 역할 |
 |------|------|------|
-| Overview | `/` | KPI, 비용 추이, model share, top spenders |
-| Users | `/users` | 사용자별 사용량·cap (org 트리 아님 → spend 뷰로 개편) |
-| Limits | `/rate-limits` | 사용자별 RPM/TPM·일/월 cap |
-| Monitoring | `/monitoring` | 최근 호출·오류 (옵션) |
-
-제거: Keys, Budgets(팀), Models CRUD, Apps, Chat, My.
+| Overview | `/` | KPI, 비용 추이, model/provider share, top spenders |
+| Users | `/users` | 사용자별 사용량·cap (SpendTable) |
+| Models | `/models` | alias · provider_model_id · 가격 |
+| Limits | `/rate-limits` | 사용자별 일/월 cap |
 
 ### 3.2 데이터 경로 (D1)
 
-기존 awsome은 `admin-api` → Aurora `usage_logs`였습니다.  
 본 프로젝트는 **Interceptor가 쓰는 DynamoDB가 SoT**입니다.
 
 ```text
@@ -129,8 +125,7 @@ admin-ui (ECS task role)
   → Overview / Users / Limits 화면
 ```
 
-Next.js server actions·API route가 task role로 DDB를 읽도록 전환합니다  
-(기존 `lib/actions/dashboard.ts`의 Aurora admin-api 호출을 DDB 클라이언트로 교체).
+Next.js server actions·API route가 ECS task role로 DynamoDB를 읽습니다.
 
 ### 3.3 ECS 배포 형태
 
@@ -174,7 +169,7 @@ REQUEST interceptor는 ≤60s 캐시 후 반영(샘플과 동일).
 ## 5. 인증
 
 ```text
-사용자 → 기존 IdP (Entra / Cognito federation 등)
+사용자 → Cognito (Hosted UI / USER_PASSWORD_AUTH)
       → access/id token
       → auth-helper 캐시 (또는 AgentCore Identity)
       → Gateway CUSTOM_JWT
@@ -183,7 +178,7 @@ REQUEST interceptor는 ≤60s 캐시 후 반영(샘플과 동일).
 - Inference: Gateway가 JWKS로 검증 (`discoveryUrl`, `allowedClients`).
 - Admin UI (브라우저 SSO): Cognito **Hosted UI** Authorization Code.  
   상세 값은 [Dashboard 설정](#dashboard-설정) 참고.
-- **VK 발급 불필요.**
+- 별도 API 키 발급은 없습니다. JWT만 사용합니다.
 
 ---
 
@@ -221,7 +216,7 @@ HTTP(`:80`)는 HTTPS(`:443`)로 301 리다이렉트됩니다.
 | 항목 | 값 |
 |------|-----|
 | User Pool | `ap-northeast-2_********` (`llm-gateway-prod-userpool`) |
-| App Client | `**************************` (AgentCore 전용, Entra 없음) |
+| App Client | `**************************` (Cognito Hosted UI / 이메일·비밀번호) |
 | Hosted UI domain | `llm-gateway-prod-vanilla-auth-************.auth.ap-northeast-2.amazoncognito.com` |
 | Authorize | `…/oauth2/authorize` |
 | Token | `…/oauth2/token` |
@@ -242,7 +237,7 @@ Cognito는 localhost를 제외한 `http://` 콜백을 거부합니다. 반드시
 | UsageTable | `agentcore-llm-gateway-usage` |
 | ContextTable | `agentcore-llm-gateway-request-context` |
 
-D1에는 Aurora admin-api가 없습니다. `ADMIN_API_URL=disabled` 이고, 역할은 JWT 로컬 판정  
+`ADMIN_API_URL=disabled` 이고, 역할은 JWT 로컬 판정입니다  
 (`D1_ALLOW_SSO_ADMIN=true` 기본, 또는 `ADMIN_GROUPS` / `ADMIN_EMAILS`).
 
 ### installer 재배포 env
@@ -322,8 +317,7 @@ python3 uninstaller.py
 
 ## 접속 방법
 
-AgentCore LLM 은 **Cognito JWT Bearer** 로 접속합니다.  
-`https://llm.my-agentic-ai.click` + `VIRTUAL_KEY`(vk-…) 는 `awsome-gw-federated-with-entra-id` 전용이며 **여기와 호환되지 않습니다**.
+AgentCore LLM 은 **Cognito JWT Bearer** 로 접속합니다.
 
 ### 엔드포인트
 
@@ -341,7 +335,7 @@ AgentCore LLM 은 **Cognito JWT Bearer** 로 접속합니다.
 앱/Claude에는 **짧은 URL** (`agentcore-llm.my-agentic-ai.click`) 을 쓰세요.
 
 `/v1/models` 는 Dashboard **모델 관리**에 등록된 ACTIVE alias만 반환합니다  
-(`claude-sonnet-5`, `kimi-k2` 등 — federated와 동일한 짧은 이름).  
+(`claude-sonnet-5`, `kimi-k2` 등).  
 요청의 `model` alias는 Interceptor가 Bedrock `provider_model_id`로 재작성합니다.
 
 ### 1) Cognito 사용자 생성 + JWT 발급
@@ -380,7 +374,7 @@ REQUEST interceptor는 ACTIVE alias → `provider_model_id`로 재작성하며, 
 | 항목 | 값 |
 |------|-----|
 | URL | `https://agentcore-llm.my-agentic-ai.click` |
-| KEY | Cognito `access_token` (JWT) — **vk-… 아님** |
+| KEY | Cognito `access_token` (JWT) |
 
 확인:
 
@@ -392,10 +386,9 @@ curl -sS -H "Authorization: Bearer <access_token>" \
 ### 3) Claude Code
 
 **중요:** 셸에서 `export ANTHROPIC_BASE_URL=...` 만 하면 **안 됩니다.**  
-Claude Code 는 `~/.claude/settings.json` 의 `env` / `apiKeyHelper` 가 우선합니다.  
-지금 글로벌 설정이 `https://llm.my-agentic-ai.click` + `gateway-cli` 이라서 AgentCore 로 안 갑니다.
+Claude Code 는 `~/.claude/settings.json` 의 `env` / `apiKeyHelper` 가 우선합니다.
 
-이 프로젝트에는 `.claude/settings.local.json` 을 두었습니다(AgentCore 전용).  
+이 프로젝트에는 `.claude/settings.local.json` 을 두었습니다.  
 세션을 **재시작**한 뒤 이 폴더에서 Claude Code 를 실행하세요.
 
 또는 글로벌 `~/.claude/settings.json` 을 아래처럼 바꿉니다.
@@ -414,19 +407,20 @@ Claude Code 는 `~/.claude/settings.json` 의 `env` / `apiKeyHelper` 가 우선�
 셸에서도 맞춰 두려면 (실값은 `cheat-sheet.md`):
 
 ```bash
-unset ANTHROPIC_AUTH_TOKEN VIRTUAL_KEY
+unset ANTHROPIC_AUTH_TOKEN
 export AGENTCORE_OIDC_DISCOVERY_URL="https://cognito-idp.ap-northeast-2.amazonaws.com/<user_pool_id>/.well-known/openid-configuration"
 export AGENTCORE_OIDC_CLIENT_ID="<cli_public_client_id>"
 export ANTHROPIC_BASE_URL="https://agentcore-llm.my-agentic-ai.click"
 ```
 
-`apiKeyHelper` 는 **oidc-token.py** 여야 합니다. `gateway-cli` 를 쓰면 VK 가 AgentCore 로 가서 401 납니다.  
+`apiKeyHelper` 는 **oidc-token.py** 여야 합니다.  
 `ANTHROPIC_AUTH_TOKEN` 과 `apiKeyHelper` 를 동시에 쓰지 마세요.
 
 ### 4) Admin UI (브라우저)
 
 1. https://agentcore-admin.my-agentic-ai.click/api/auth/login  
-2. Cognito **이메일/비밀번호** 로그인 (Entra 버튼 없음 — AgentCore 전용 app client)  
+2. Cognito **이메일/비밀번호** 로그인  
+
 3. `add_user.py` 로 만든 계정 사용
 
 ### 5) OpenAI / Codex
@@ -458,6 +452,33 @@ python3 scripts/e2e_smoke_test.py
 
 ---
 
+## API Key의 유효시간
+
+클라이언트가 쓰는 “키”는 Cognito **JWT**(Bearer access token)이며,  
+Cognito App Client의 토큰 수명이 유효시간입니다.
+
+### Cognito 토큰 수명 (현재 배포)
+
+| 토큰 | Inference (CLI app client) | Admin Dashboard app client |
+|------|----------------------------|----------------------------|
+| Access token | **1시간** | **1시간** |
+| ID token | **1시간** | **1시간** |
+| Refresh token | **7일** | **1일** |
+
+### 다시 로그인하지 않고 유지되는 시간
+
+| 사용 방식 | 재로그인(브라우저) 없이 유지 | 비고 |
+|-----------|------------------------------|------|
+| Claude / Codex + `auth-helper/oidc-token.py` (`apiKeyHelper`) | 최대 **약 7일** | Access 만료 시 Refresh로 조용히 갱신. Refresh 만료 시 브라우저 로그인 |
+| Admin Dashboard (Hosted UI SSO) | 최대 **약 1일** | Admin Refresh = 1일 |
+| 고정 JWT만 사용 (`ANTHROPIC_AUTH_TOKEN=…`, `add_user.py`로 받은 access_token을 그대로 export) | **1시간** | 자동 갱신 없음. 만료 후 401 |
+
+권장: Inference는 `oidc-token.py`로 Access를 갱신하세요.  
+정적 Bearer를 붙이면 1시간마다 토큰을 다시 발급해야 합니다.  
+실측·client id 등 상세 값은 로컬 `cheat-sheet.md`를 참고하세요.
+
+---
+
 ## 8. 구현 로드맵
 
 | 단계 | 내용 | 상태 |
@@ -468,9 +489,9 @@ python3 scripts/e2e_smoke_test.py
 | 3 | `installer.py` — DDB · Lambda · Gateway · ECS | 완료 |
 | 4 | admin-ui → DDB 데이터 계층 (`lib/ddb`, `lib/ledger`, actions) | 완료 |
 | 5 | Users 페이지를 spend/cap 뷰로 개편 | 완료 |
-| 6 | api_path 차원 — REQUEST stash · RESPONSE UsageTable · Overview path share | 완료 |
+| 6 | api_path 차원 — REQUEST stash · RESPONSE UsageTable · Overview provider share | 완료 |
 | 7 | E2E: JWT → inference → DDB (스모크 테스트로 검증) | 완료 |
-| 8 | rate-limits UI를 DDB cap/RPM에 연결 · 미사용 awsome 페이지 정리 | 예정 |
+| 8 | rate-limits UI를 DDB cap/RPM에 연결 · 미사용 페이지 정리 | 예정 |
 
 ---
 

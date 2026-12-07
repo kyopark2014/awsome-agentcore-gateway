@@ -45,8 +45,8 @@ export function parseSpendItem(item: DdbItem): SpendRow | null {
   const pk = str(item.pk);
   if (!pk.startsWith('USER#')) return null;
   const user_id = pk.slice('USER#'.length);
-  const dailyDefault = getAppConfig().daily_budget_usd ?? 50;
-  const monthlyDefault = getAppConfig().monthly_budget_usd ?? 1000;
+  const dailyDefault = getAppConfig().daily_budget_usd ?? 500;
+  const monthlyDefault = getAppConfig().monthly_budget_usd ?? 5000;
   return {
     user_id,
     daily_spend_usd: num(item.daily_spend_usd),

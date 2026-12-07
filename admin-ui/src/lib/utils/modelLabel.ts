@@ -6,6 +6,11 @@ export const CLIENT_LABELS: Record<string, string> = {
   cowork: 'Cowork',
   codex: 'Codex',
   other: '기타',
+  // Provider share (api_path → vendor) uses the same donut.
+  Anthropic: 'Anthropic',
+  OpenAI: 'OpenAI',
+  Bedrock: 'Bedrock',
+  Other: '기타',
 };
 
 export function labelFor(client: string): string {
