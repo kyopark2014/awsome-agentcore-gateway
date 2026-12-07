@@ -1,8 +1,6 @@
 # AgentCore LLM Gateway (Dashboard on ECS)
 
-여기서 클라이언트는 **Amazon Bedrock AgentCore Gateway** `/inference`를 이용하여 LLM 모델을 사용할 수 있습니다.  
-**Request/Response Interceptor + DynamoDB**로 사용자별 토큰·비용·API limiting을 집행하며,  
-**ECS Fargate**로 **Admin Dashboard**를 구성하고 LLM Gateway의 현황을 모니터링합니다.
+여기서 클라이언트는 **Amazon Bedrock AgentCore Gateway** `/inference`를 이용하여 LLM 모델을 사용할 수 있습니다. **Request/Response Interceptor + DynamoDB**로 사용자별 토큰·비용·API limiting을 집행하며, **ECS Fargate**로 **Admin Dashboard**를 구성하고 LLM Gateway의 현황을 모니터링합니다.
 
 저장소명: `awsome-agentcore-gateway`  
 GitHub: https://github.com/kyopark2014/awsome-agentcore-gateway  
@@ -67,6 +65,173 @@ claude-code / codex / cowork 같은 client 태그는 사용하지 않습니다.
 - 팀별 거버넌스 / 팀 예산 배분
 - 별도 API 키 발급·교환 레이어 (Gateway가 JWT를 직접 검증)
 - BI 챗 / Apps 정책 UI
+
+---
+
+## AgentCore Gateway (inference target)
+
+AgentCore Gateway 타깃은 **MCP** · **HTTP** · **Inference** 세 범주입니다.  
+본 프로젝트의 LLM 진입점은 **Inference target**이며, Gateway가 단일 `/inference` 엔드포인트로 LLM 트래픽을 받아 `model` 필드 기준으로 제공자에 라우팅합니다.
+
+공식 문서:
+
+- [Inference targets](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-targets-inference.html)
+- [Inference connector targets](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-target-inference-connector.html)
+- [Inference provider targets](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-target-inference-provider.html)
+- [Core concepts](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-core-concepts.html)
+
+### Gateway 타깃 범주
+
+| 범주 | 역할 | 외부 경로 |
+|------|------|-----------|
+| **MCP** | Lambda / OpenAPI / MCP 서버 등을 하나의 virtual MCP로 집약 | `/mcp` |
+| **HTTP** | Agent·A2A·임의 HTTP로 직접 프록시 (집약·프로토콜 변환 없음) | `/{targetName}` |
+| **Inference** | LLM 호출을 통합 프록시 · model 기반 라우팅 | `/inference` |
+
+Inference는 도구(MCP)가 아니라 **모델 호출 경로**입니다. OpenAI / Anthropic SDK는 `base_url`만 Gateway로 바꾸면 되고, 제공자별 자격 증명·가드레일·정책은 Gateway가 중앙에서 처리합니다.
+
+### 본 프로젝트에서의 위치
+
+```text
+Client SDK  ──JWT──►  Gateway /inference/{path}
+                         │
+                         ├─ REQUEST interceptor  (예산·한도 · DDB)
+                         ├─ Inference Target     (bedrock-runtime / mantle / openai / anthropic …)
+                         └─ RESPONSE interceptor (usage · 원장 ADD · EMF)
+```
+
+- 진입점: `https://{gatewayId}.gateway.bedrock-agentcore.{region}.amazonaws.com/inference/{path}`
+- 타깃 설정 키: `targetConfiguration.inference` (`connector` **또는** `provider` — union)
+- 인바운드: `CUSTOM_JWT` (본 README §5)
+- 아웃바운드: Bedrock계는 `GATEWAY_IAM_ROLE`, OpenAI/Anthropic는 `API_KEY` (Token Vault)
+
+### 설정 방식: Connector vs Provider
+
+| 방식 | 언제 쓰나 | 요지 |
+|------|-----------|------|
+| **Connector** | 빌트인 제공자 (`bedrock-*` / `openai` / `anthropic`) | `connectorId`만 지정. 경로·모델 discovery·ID 변환은 빌트인 |
+| **Provider** | Gemini 등 **connector 없는** OpenAI/Anthropic 호환 HTTPS | `endpoint` + `operations` (+ optional `providerPath` / `modelMapping`) |
+
+**본 프로젝트(현재 배포)는 Connector를 사용합니다.**  
+`installer.py`가 target `bedrock`을 만들고, 라이브 Gateway도 `targetType=CONNECTOR` · `connectorId=bedrock-runtime` · outbound `GATEWAY_IAM_ROLE`입니다.
+
+**Connector `connectorId` (빌트인만)**
+
+| ID | 용도 |
+|----|------|
+| `bedrock-mantle` | Bedrock Mantle (OpenAI/Anthropic 호환 API) |
+| `bedrock-runtime` | 네이티브 Bedrock `InvokeModel` / `InvokeModelWithResponseStream` |
+| `openai` | OpenAI API |
+| `anthropic` | Anthropic API |
+
+현재 배포와 동일한 Connector 예:
+
+```json
+{
+  "inference": {
+    "connector": {
+      "source": { "connectorId": "bedrock-runtime" }
+    }
+  }
+}
+```
+
+```bash
+# installer.py (발췌) — create_gateway_target
+targetConfiguration={
+    "inference": {
+        "connector": {"source": {"connectorId": "bedrock-runtime"}}
+    }
+}
+credentialProviderConfigurations=[{"credentialProviderType": "GATEWAY_IAM_ROLE"}]
+```
+
+#### Gemini처럼 connector가 없을 때 → Provider
+
+`connectorId` 목록에 Gemini/Google는 **없습니다**. Google Gemini OpenAI 호환 API  
+(`https://generativelanguage.googleapis.com/v1beta/openai/…`)를 붙이려면 **Provider** target을 추가합니다.  
+Gateway 쪽 path는 `/v1/chat/completions`로 두고, 업스트림 실제 path는 `providerPath`로 맞춥니다. 자격 증명은 Token Vault의 `API_KEY` (`Authorization: Bearer`).
+
+```json
+{
+  "inference": {
+    "provider": {
+      "endpoint": "https://generativelanguage.googleapis.com",
+      "operations": [
+        {
+          "path": "/v1/chat/completions",
+          "providerPath": "/v1beta/openai/chat/completions",
+          "models": [
+            { "model": "gemini-2.5-flash" },
+            { "model": "gemini-2.5-pro" }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+- 호출 시 `model`은 `gemini/gemini-2.5-flash`처럼 **target-qualified**로 고정하거나, Models 테이블 alias → Interceptor rewrite로 연결
+- Provider의 `operations.models`로 허용 모델을 타깃 단에서 제한할 수 있음 (Connector는 카탈로그 전체)
+- `modelMapping.providerPrefix.strip` 를 켜면 short model ID도 받을 수 있음 (Bedrock형 `anthropic.…` prefix용)
+
+정리: **Bedrock 네이티브 경로는 지금처럼 Connector(`bedrock-runtime`)**, **Gemini 등 미지원 제공자는 Provider**를 추가 타깃으로 붙입니다.
+
+### Model 기반 라우팅
+
+요청 body의 `model` 값으로 타깃을 고릅니다.
+
+1. **Qualified** — `openai/gpt-5.5` → target 이름 `openai`로 고정
+2. **Unqualified** — `gpt-5.5` → 일치하는 target이 하나면 그곳으로 (exact > glob)
+3. **충돌** — 동일 특이도로 여러 target이 맞으면 Bedrock target 우선, 아니면 분산. 고정하려면 `bedrock/…`처럼 qualify
+
+추가 고정·override는 Gateway **rule**의 `matchModels` → `routeToTarget`으로 가능하며, fallback 체인·circuit breaker도 rule에 붙입니다  
+([Model routing and fallback](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-rules-fallback.html)).
+
+모델 목록 집계:
+
+```text
+GET /inference/v1/models
+→ OpenAI /v1/models 형식, id는 {targetName}/{modelId}
+```
+
+### Dialect · InvokeModel
+
+| Path | Dialect |
+|------|---------|
+| `/inference/v1/chat/completions` | OpenAI Chat Completions |
+| `/inference/v1/responses` | OpenAI Responses |
+| `/inference/v1/messages` | Anthropic Messages |
+| `/inference/model/{model}/invoke` | Bedrock InvokeModel |
+| `/inference/model/{model}/invoke-with-response-stream` | Bedrock InvokeModel stream |
+
+Gateway는 클라이언트 dialect와 target dialect가 다르면 번역하고, 같으면 passthrough합니다  
+([InvokeModel with inference targets](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-target-inference-invokemodel.html)).  
+본 프로젝트 대시보드 Provider share는 위 `api_path` 방언으로 제공사를 묶습니다.
+
+### 거버넌스 · 한도 (플랫폼 vs 본 프로젝트)
+
+| 계층 | 내용 |
+|------|------|
+| **Gateway 네이티브** | AgentCore Policy, Bedrock Guardrails, request rate (RPS/RPM), **token rate (TPM — inference·알려진 path만)**, 동시 연결. **달러/일·월 예산은 플랫폼에 없음** |
+| **본 프로젝트** | REQUEST/RESPONSE Interceptor + DynamoDB로 **사용자별 USD cap·원장·Monitoring**을 집행 (README §4) |
+
+스트림 응답에는 서비스 수준 최대 길이 한도가 없으므로, 네이티브 token policy와 Interceptor cap을 함께 두는 것이 안전합니다  
+([Rate limit metrics](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-rate-limits-metrics.html)).
+
+### Bedrock Gateway와의 구분 (참고)
+
+이름은 비슷하지만 **별개 제품**입니다.
+
+| | **Bedrock Gateway** | **AgentCore Gateway (inference)** |
+|--|---------------------|-----------------------------------|
+| 초점 | 모델 권한·호출자별 **달러 예산** 등 비용 거버넌스 | MCP·HTTP·Inference를 묶는 **통합 AI 진입점** |
+| 모델 라우팅 | 정책·별칭 중심 | `/inference` + `model` / rule (`matchModels`) |
+| 달러 예산 | 사용자·그룹·역할별 일·주·월 상한 | 플랫폼 미지원 → 본 프로젝트는 **DDB Interceptor**로 보완 |
+| 상태 | Gated Preview (문서·가격 유동) | GA (inference target 포함) |
+
+Inference target의 `provider.endpoint`는 임의 HTTPS도 가리킬 수 있어, 이론상 Bedrock Gateway OpenAI 호환 endpoint를 뒤에 두는 **조합**도 가능합니다. 다만 운영 검증·PM 확인 전제이며, 본 저장소 기본 구성은 **AgentCore Gateway `/inference` + Interceptor + Dashboard**입니다.
 
 ---
 
