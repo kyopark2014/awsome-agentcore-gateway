@@ -1027,3 +1027,7 @@ Cognito App Client의 토큰 수명이 유효시간입니다.
 권장: Inference는 `oidc-token.py`로 Access를 갱신하세요.  
 정적 Bearer를 붙이면 1시간마다 토큰을 다시 발급해야 합니다.  
 실측·client id 등 상세 값은 로컬 `cheat-sheet.md`를 참고하세요.
+
+## Reference
+
+[AWS Samples - AgentCore Gateway](https://github.com/aws-samples/sample-agentcore-gateway-usage-interceptor)
