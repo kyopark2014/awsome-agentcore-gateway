@@ -252,6 +252,18 @@
     "cache_read_price_per_1k": 0.00022
   },
   {
+    "alias": "gpt-6.3-astra",
+    "provider": "BEDROCK_RUNTIME_OPENAI",
+    "provider_model_id": "global.openai.gpt-6.3-astra",
+    "display_name": "GPT-6.3 Astra",
+    "description": "OpenAI GPT-6.3 Astra (Global CRIS)",
+    "input_price_per_1k": 0.008,
+    "output_price_per_1k": 0.04,
+    "cache_creation_5m_price_per_1k": 0.01,
+    "cache_creation_1h_price_per_1k": 0.01,
+    "cache_read_price_per_1k": 0.0004
+  },
+  {
     "alias": "gpt-6.2-astra",
     "provider": "BEDROCK_RUNTIME_OPENAI",
     "provider_model_id": "global.openai.gpt-6.2-astra",
